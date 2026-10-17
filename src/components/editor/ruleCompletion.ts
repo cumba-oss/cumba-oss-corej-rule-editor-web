@@ -329,8 +329,9 @@ function operatorResult(
 /**
  * The parameters of the call the cursor starts an argument of, as named arguments `name=` (the
  * engine's `CheckExpressionParser.parseArg`: an identifier directly followed by `=`; every
- * parameter can be named, guide §Arguments). Names match exactly, as the engine's do
- * (`FunctionRegistry.descriptor`, `ArgumentBinder.indexOf`). Left out: the ones already given by
+ * registry parameter can be named, guide §Arguments). Names match exactly, as the engine's do
+ * (`FunctionRegistry.descriptor`, `ArgumentBinder.indexOf`). Left out: the positional-only ones
+ * (a metadata accessor's `x` and `level` — only its `dataset=` / `stem=` are keywords), the ones already given by
  * name, the ones already bound by position (naming one again is an error), every parameter of a
  * collector function (it absorbs its positionals as one list), and `joined` (it takes exactly one
  * condition, never a keyword argument).
@@ -342,7 +343,7 @@ export function namedArgumentOptions(functions: FunctionInfoT[], call: CallArgum
   if (parameters.some((p) => p.collector)) return [];
   const given = new Set(call.named);
   return parameters
-    .filter((p, i) => !!p.name && i >= call.positionals && !given.has(p.name))
+    .filter((p, i) => !!p.name && !p.positionalOnly && i >= call.positionals && !given.has(p.name))
     .map((p) => {
       const description = p.description;
       return {

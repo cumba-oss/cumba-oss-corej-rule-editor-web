@@ -326,7 +326,7 @@ describe("tooltipAt", () => {
 
   it("describes functions, variables, --X expansions, bindings and &NAME& tokens", () => {
     expect(tooltipAt(RULE, at("var_label(AEDECOD)", 2), context)?.content).toEqual({
-      title: "var_label(name, source?)",
+      title: "var_label([x,] [level])",
       summary: "The label of a variable.",
       lines: ["returns string"],
       markdown: true,

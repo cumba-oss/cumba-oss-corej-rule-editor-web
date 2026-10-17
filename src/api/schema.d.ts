@@ -771,6 +771,7 @@ export interface components {
             collector?: boolean;
             description?: string;
             name?: string;
+            positionalOnly?: boolean;
             required?: boolean;
             type?: string;
         };

@@ -92,12 +92,26 @@ export const FAKE_FUNCTIONS: FunctionInfoT[] = [
     sections: {},
   },
   {
+    // a metadata accessor as the catalogue lists it (RE2): `x` / `level` are positional only
     name: "var_label",
     kind: "VALUE",
-    signature: "var_label(name, source?)",
+    signature: "var_label([x,] [level])",
     parameters: [
-      { name: "name", type: "STRING", required: true, collector: false },
-      { name: "source", type: "STRING", required: false, collector: false },
+      { name: "x", type: "STRING", required: false, collector: false, positionalOnly: true },
+      {
+        name: "level",
+        type: "METADATA_LEVEL",
+        required: false,
+        collector: false,
+        positionalOnly: true,
+      },
+      {
+        name: "dataset",
+        type: "DATASET_REFERENCE",
+        required: false,
+        collector: false,
+        positionalOnly: false,
+      },
     ],
     returnType: "string",
     summary: "The label of a variable.",

@@ -224,6 +224,16 @@ describe("expression completion by position", () => {
     expect(namedArgumentOptions([WITHIN], { name: "nope", positionals: 0, named: [] })).toEqual([]);
   });
 
+  it("offers a metadata accessor's keyword only — x and level are positional only (RE2)", () => {
+    expect(
+      namedArgumentOptions(FAKE_FUNCTIONS, { name: "var_label", positionals: 0, named: [] }).map(
+        (o) => o.label,
+      ),
+    ).toEqual(["dataset="]);
+    expect(labels("    var_label(|").filter((l) => l.endsWith("="))).toEqual(["dataset="]);
+    expect(labels('    var_label("AGE", |').filter((l) => l.endsWith("="))).toEqual(["dataset="]);
+  });
+
   it("offers joined no named argument — it takes exactly one condition", () => {
     const joined: FunctionInfoT = {
       ...WITHIN,
