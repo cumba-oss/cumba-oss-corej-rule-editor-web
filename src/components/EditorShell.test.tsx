@@ -311,6 +311,145 @@ describe("EditorShell — concurrency and session problems on save", () => {
   });
 });
 
+const OTHER = "rules-src/checks/FDA/FDA-SD1142.yaml";
+
+/** On the default branch with the rule open and edited, the save refused: the picker is open. */
+async function refusedOnDefault(
+  user: ReturnType<typeof userEvent.setup>,
+  container: HTMLElement,
+  edit = "# x\n",
+) {
+  await openRule(user);
+  editBuffer(container, edit);
+  await saveActive(user);
+  expect(await screen.findByText("Default branch is read-only")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      "Create a branch for your change — your unsaved edits move with you; it reaches the default branch through a PR.",
+    ),
+  ).toBeInTheDocument();
+}
+
+async function createFromPicker(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.type(await screen.findByLabelText("New branch from main"), name);
+  await user.click(screen.getByRole("button", { name: "Create" }));
+}
+
+function onMain() {
+  fake.branch = "main";
+  fake.head = "0000main";
+  fake.branches = fake.branches.map((b) => ({ ...b, current: b.name === "main" }));
+}
+
+describe("EditorShell — a branch created from the default branch keeps the edits (RE1)", () => {
+  it("a save refused on the default branch keeps the edit through the branch create", async () => {
+    const user = userEvent.setup();
+    onMain();
+    const { container } = renderShell();
+    await refusedOnDefault(user, container);
+    await createFromPicker(user, "feature/fix");
+    await waitFor(() => expect(fake.branch).toBe("feature/fix"));
+    expect(
+      screen.queryByRole("button", { name: /Discard unsaved edits and create/ }),
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/fix"),
+    );
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    expect(bufferText(container)).toContain("# x");
+    await saveActive(user);
+    expect(await screen.findByText("Saved — push now?")).toBeInTheDocument();
+    const puts = fake.mutations.filter((m) => m.method === "PUT");
+    expect(puts.at(-1)!.body).toMatchObject({ path: RULE, branch: "feature/fix", blob: "b270" });
+    expect(fake.files.get(RULE)!.content).toContain("# x");
+  });
+
+  it("base moved: a dirty tab keeps its edit on the new blob and is named, a clean tab reloads", async () => {
+    const user = userEvent.setup();
+    onMain();
+    const { container } = renderShell();
+    await user.click(await screen.findByLabelText("family FDA"));
+    await user.click(screen.getByLabelText("rule FDA-SD1142"));
+    await screen.findByRole("tab", { name: "FDA-SD1142.yaml" });
+    await refusedOnDefault(user, container);
+    fake.onCreateBranch = () => {
+      fake.files.set(RULE, { content: "Core:\n  Id: moved\n", blob: "b-moved" });
+      fake.files.set(OTHER, { content: "Core:\n  Id: other-moved\n", blob: "b-other" });
+    };
+    await createFromPicker(user, "feature/fix");
+    expect(await screen.findByText("Edits carried")).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`newer version of: ${RULE}$`))).toBeInTheDocument();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    expect(screen.queryByText("● FDA-SD1142.yaml")).not.toBeInTheDocument();
+    expect(bufferText(container)).toContain("# x");
+    await saveActive(user);
+    expect(await screen.findByText("Saved — push now?")).toBeInTheDocument();
+    const puts = fake.mutations.filter((m) => m.method === "PUT");
+    expect(puts.at(-1)!.body).toMatchObject({ path: RULE, blob: "b-moved" });
+    expect(fake.files.get(RULE)!.content).toContain("# x");
+    // the clean tab followed the file
+    await user.click(screen.getByRole("tab", { name: "FDA-SD1142.yaml" }));
+    await waitFor(() => expect(bufferText(container)).toContain("other-moved"));
+  });
+
+  it("a dirty tab whose file is gone on the default branch is kept and saving recreates it", async () => {
+    const user = userEvent.setup();
+    onMain();
+    const { container } = renderShell();
+    await user.click(await screen.findByLabelText("family FDA"));
+    await user.click(screen.getByLabelText("rule FDA-SD1142"));
+    await screen.findByRole("tab", { name: "FDA-SD1142.yaml" });
+    await refusedOnDefault(user, container);
+    fake.onCreateBranch = () => {
+      fake.files.delete(RULE);
+      fake.files.delete(OTHER);
+    };
+    await createFromPicker(user, "feature/fix");
+    expect(await screen.findByText("Edits carried")).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`saving recreates: ${RULE}$`))).toBeInTheDocument();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    // the clean tab of a deleted file closes
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: "FDA-SD1142.yaml" })).not.toBeInTheDocument(),
+    );
+    await saveActive(user);
+    expect(await screen.findByText("Saved — push now?")).toBeInTheDocument();
+    const put = fake.mutations.filter((m) => m.method === "PUT").at(-1)!;
+    expect((put.body as { blob?: string }).blob).toBeUndefined();
+    expect(fake.files.get(RULE)!.content).toContain("# x");
+  });
+
+  it("a create from a feature branch with an unsaved buffer still asks", async () => {
+    const user = userEvent.setup();
+    const { container } = renderShell();
+    await openRule(user);
+    editBuffer(container, "# unsaved\n");
+    await user.click(screen.getByRole("button", { name: "branch" }));
+    await createFromPicker(user, "feature/y");
+    expect(
+      await screen.findByRole("button", { name: /Discard unsaved edits and create feature\/y/ }),
+    ).toBeInTheDocument();
+    expect(fake.branch).toBe("feature/x");
+  });
+
+  it("a STALE save of a deleted file keeps the buffer, and the next save recreates the file", async () => {
+    const user = userEvent.setup();
+    const { container } = renderShell();
+    await openRule(user);
+    fake.files.delete(RULE);
+    editBuffer(container, "# mine\n");
+    await saveActive(user);
+    expect(await screen.findByText("Workspace changed")).toBeInTheDocument();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    await saveActive(user);
+    expect(await screen.findByText("Saved — push now?")).toBeInTheDocument();
+    const puts = fake.mutations.filter((m) => m.method === "PUT");
+    expect(puts).toHaveLength(2);
+    expect((puts[1].body as { blob?: string }).blob).toBeUndefined();
+    expect(fake.files.get(RULE)!.content).toContain("# mine");
+  });
+});
+
 describe("EditorShell — branches and leaving", () => {
   it("switches branch, closing the tabs; a dirty tree first asks to commit locally", async () => {
     const user = userEvent.setup();

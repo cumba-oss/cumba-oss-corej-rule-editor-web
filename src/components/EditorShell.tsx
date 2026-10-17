@@ -29,6 +29,7 @@ import {
   CHECKS_DIR,
   dirtyTabs,
   EMPTY_TABS,
+  followOutcome,
   isDirty,
   kindOf,
   newRuleTemplate,
@@ -110,6 +111,11 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const [tabs, dispatch] = useReducer(tabsReducer, EMPTY_TABS);
   const current = activeTab(tabs);
   const unsaved = dirtyTabs(tabs);
+  /** The tabs as last rendered, for the carry after a branch create (an async walk). */
+  const tabsRef = useRef(tabs);
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
@@ -517,6 +523,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         setReauthRetry(() => () => void saveRef.current?.(path));
       } else if (p.code === "STALE") {
         const fresh = await editor.readFile(path);
+        const gone = fresh.problem?.status === 404;
         if (!fresh.problem) {
           dispatch({
             type: "rebase",
@@ -524,19 +531,25 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
             savedContent: fresh.data.content ?? "",
             blob: fresh.data.blob ?? null,
           });
+        } else if (gone) {
+          // deleted under us: the buffer becomes a new file, so the next save recreates it
+          // instead of answering STALE forever (RE1, review MED-3)
+          dispatch({ type: "rebase", path, savedContent: "", blob: null });
         }
         await refreshStatus();
         notifications.show({
           color: "orange",
           title: "Workspace changed",
-          message:
-            "The branch or head moved under this tab. Reloaded — save again to keep your edits.",
+          message: gone
+            ? "The file was deleted under this tab. Your edits are kept — save again to recreate it."
+            : "The branch or head moved under this tab. Reloaded — save again to keep your edits.",
         });
       } else if (p.code === "DEFAULT_BRANCH") {
         notifications.show({
           color: "orange",
           title: "Default branch is read-only",
-          message: "Create a branch for your change; it reaches the default branch through a PR.",
+          message:
+            "Create a branch for your change — your unsaved edits move with you; it reaches the default branch through a PR.",
         });
         setBranchOpen(true);
       } else {
@@ -656,10 +669,50 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     [unsaved.length],
   );
 
+  /**
+   * After a branch create from the default branch the tabs stay (PI-C1): every write there is
+   * refused, so the work tree is clean and the new branch starts from the tabs' own base — unless
+   * the default branch moved meanwhile. Each tab's file is re-read and `follow` decides, against
+   * the state at dispatch time, what happens to the tab; the files whose edits now sit on a
+   * different base are named.
+   */
+  const carryTabs = useCallback(async (): Promise<void> => {
+    const moved: string[] = [];
+    const recreated: string[] = [];
+    for (const tab of tabsRef.current.tabs) {
+      if (tab.blob === null) continue; // a new file: nothing to compare with
+      const r = await editor.readFile(tab.path);
+      if (r.problem && r.problem.status !== 404) {
+        notifyProblem(`Reload ${tab.path}`, r.problem);
+        continue;
+      }
+      const blob = r.problem ? null : (r.data.blob ?? null);
+      const content = r.problem ? "" : (r.data.content ?? "");
+      const latest = tabsRef.current.tabs.find((t) => t.path === tab.path);
+      if (latest && followOutcome(latest, blob) === "rebase") {
+        (blob === null ? recreated : moved).push(tab.path);
+      }
+      dispatch({ type: "follow", path: tab.path, content, blob });
+    }
+    if (moved.length > 0 || recreated.length > 0) {
+      const parts: string[] = [];
+      if (moved.length > 0) {
+        parts.push(
+          `Your edits now sit on the default branch's newer version of: ${moved.join(", ")}`,
+        );
+      }
+      if (recreated.length > 0) {
+        parts.push(`Deleted on the default branch — saving recreates: ${recreated.join(", ")}`);
+      }
+      notifications.show({ color: "orange", title: "Edits carried", message: parts.join(". ") });
+    }
+  }, []);
+
   const branchOp = useCallback(
     async (
       op: (stamp: editor.Expect) => ReturnType<typeof editor.switchBranch>,
       title: string,
+      carry?: () => Promise<void>,
     ): Promise<boolean> => {
       const retry = async (): Promise<boolean> => {
         const stamp = await expect();
@@ -675,7 +728,8 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
           notifyProblem(title, r.problem);
           return false;
         }
-        dispatch({ type: "closeAll" });
+        if (carry) await carry();
+        else dispatch({ type: "closeAll" });
         await refreshStatus();
         void refreshTree();
         notifications.show({ color: "green", title, message: `Now on ${r.data.current}` });
@@ -696,14 +750,28 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     [guardUnsaved, branchOp],
   );
 
+  /**
+   * From the default branch the open tabs move with the user (PI-C1: nothing can be saved there,
+   * and the branch starts from the tabs' base); from a feature branch the new branch's content
+   * differs from the tabs' base, so unsaved buffers are still left behind only on request.
+   */
   const createBranch = useCallback(
     async (name: string): Promise<boolean> => {
-      if (!(await guardUnsaved("New branch", `Discard unsaved edits and create ${name}`))) {
+      const s = await refreshStatus();
+      const fromDefault = !!s?.branch && s.branch === s.defaultBranch;
+      if (
+        !fromDefault &&
+        !(await guardUnsaved("New branch", `Discard unsaved edits and create ${name}`))
+      ) {
         return false;
       }
-      return branchOp((stamp) => editor.createBranch(name, stamp), "New branch");
+      return branchOp(
+        (stamp) => editor.createBranch(name, stamp),
+        "New branch",
+        fromDefault ? carryTabs : undefined,
+      );
     },
-    [guardUnsaved, branchOp],
+    [refreshStatus, guardUnsaved, branchOp, carryTabs],
   );
 
   const deleteBranch = useCallback(async (name: string): Promise<boolean> => {

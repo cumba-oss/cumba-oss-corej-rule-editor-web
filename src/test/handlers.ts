@@ -43,6 +43,12 @@ export class FakeWorkspace {
   nextPushProblem: { status: number; code: string; extra?: Record<string, unknown> } | null = null;
   nextSwitchProblem: { status: number; code: string; extra?: Record<string, unknown> } | null =
     null;
+  /**
+   * Runs when `POST /api/branches` has created the branch: the fake keeps one file store for
+   * every branch, so a test changes or deletes a file here to model a new branch whose base
+   * (`origin/<default>`) differs from the open tabs' (PLAN-bugfix-pre-release-backlog RE1, review L2).
+   */
+  onCreateBranch: (() => void) | null = null;
   /** Every mutating request seen, with the CSRF header it carried. */
   mutations: { method: string; path: string; csrf: string | null; body: unknown }[] = [];
   loginAttempts: { login: string; token: string }[] = [];
@@ -138,6 +144,7 @@ export class FakeWorkspace {
     this.nextWriteProblem = null;
     this.nextPushProblem = null;
     this.nextSwitchProblem = null;
+    this.onCreateBranch = null;
     this.mutations = [];
     this.loginAttempts = [];
     this.loginAnswer = "ok";
@@ -311,6 +318,7 @@ export class FakeWorkspace {
         });
         this.branch = body.name;
         this.head = "0000main";
+        this.onCreateBranch?.();
         return HttpResponse.json(this.branchesBody());
       }),
       http.post("/api/branches/switch", async ({ request }) => {

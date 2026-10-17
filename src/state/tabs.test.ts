@@ -4,6 +4,7 @@ import {
   dirtyTabs,
   EMPTY_TABS,
   familyOf,
+  followOutcome,
   isDirty,
   kindOf,
   newRuleTemplate,
@@ -111,6 +112,39 @@ describe("tabsReducer", () => {
     // edits to unknown paths are ignored
     expect(tabsReducer(s, { type: "edit", path: DOCS, content: "x" })).toBe(s);
     expect(tabsReducer(s, { type: "closeAll" })).toEqual(EMPTY_TABS);
+  });
+
+  it("follow decides against the tab at dispatch time (RE1, review L1 / MED-3)", () => {
+    const open = (t: Tab) => tabsReducer(EMPTY_TABS, { type: "open", tab: t });
+    const moved = { type: "follow", path: RULE, content: "theirs", blob: "b2" } as const;
+    const gone = { type: "follow", path: RULE, content: "", blob: null } as const;
+    // clean ⇒ the file; a keystroke that landed before the dispatch makes it a rebase instead
+    expect(tabsReducer(open(tab(RULE)), moved).tabs[0]).toMatchObject({
+      content: "theirs",
+      savedContent: "theirs",
+      blob: "b2",
+    });
+    const dirty = open(tab(RULE, "mine", "a"));
+    expect(tabsReducer(dirty, moved).tabs[0]).toMatchObject({
+      content: "mine",
+      savedContent: "theirs",
+      blob: "b2",
+    });
+    // gone: a dirty buffer becomes a new file, a clean tab closes
+    expect(tabsReducer(dirty, gone).tabs[0]).toMatchObject({
+      content: "mine",
+      savedContent: "",
+      blob: null,
+    });
+    expect(tabsReducer(open(tab(RULE)), gone)).toEqual(EMPTY_TABS);
+    // the same blob, a new file's tab and an unknown path change nothing
+    const same = open(tab(RULE, "mine", "a"));
+    expect(tabsReducer(same, { ...moved, blob: "b" })).toBe(same);
+    const fresh = open({ ...tab(RULE, "new", ""), blob: null });
+    expect(tabsReducer(fresh, gone)).toBe(fresh);
+    expect(tabsReducer(same, { ...moved, path: DOCS })).toBe(same);
+    expect(followOutcome(tab(RULE), "b2")).toBe("reload");
+    expect(followOutcome(tab(RULE, "mine", "a"), null)).toBe("rebase");
   });
 });
 

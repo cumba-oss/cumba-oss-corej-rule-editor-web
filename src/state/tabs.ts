@@ -37,7 +37,28 @@ export type TabsAction =
   /** The file changed under us (409 STALE): new baseline, the buffer is kept. */
   | { type: "rebase"; path: string; savedContent: string; blob: string | null }
   /** The file was reset under us (a discard): buffer and baseline both become the file. */
-  | { type: "reload"; path: string; content: string; blob: string | null };
+  | { type: "reload"; path: string; content: string; blob: string | null }
+  /**
+   * A carried tab's file as the new branch holds it (`blob: null`: gone) — see {@link followOutcome}.
+   * Decided here, against the state at dispatch time, so a keystroke made while the file was being
+   * read is never overwritten (PLAN-bugfix-pre-release-backlog RE1, review L1).
+   */
+  | { type: "follow"; path: string; content: string; blob: string | null };
+
+/** What a `follow` does to a tab: nothing, keep the buffer on the new base, take the file, or close. */
+export type FollowOutcome = "keep" | "rebase" | "reload" | "close";
+
+/**
+ * A new file's tab (`blob === null`) and an unchanged file keep the tab; a dirty buffer is kept on
+ * the new base — a file that is gone becomes a new file (`savedContent ""`, `blob null`), so the
+ * next save recreates it instead of answering `STALE` forever (review MED-3); a clean tab takes the
+ * file, or closes when it is gone.
+ */
+export function followOutcome(tab: Tab, blob: string | null): FollowOutcome {
+  if (tab.blob === null || tab.blob === blob) return "keep";
+  if (isDirty(tab)) return "rebase";
+  return blob === null ? "close" : "reload";
+}
 
 export function isDirty(tab: Tab): boolean {
   return tab.content !== tab.savedContent;
@@ -146,6 +167,25 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         savedContent: action.content,
         blob: action.blob,
       }));
+    case "follow": {
+      const tab = state.tabs.find((t) => t.path === action.path);
+      if (!tab) return state;
+      switch (followOutcome(tab, action.blob)) {
+        case "keep":
+          return state;
+        case "rebase":
+          return tabsReducer(state, {
+            type: "rebase",
+            path: action.path,
+            savedContent: action.blob === null ? "" : action.content,
+            blob: action.blob,
+          });
+        case "reload":
+          return tabsReducer(state, { ...action, type: "reload" });
+        case "close":
+          return tabsReducer(state, { type: "close", path: action.path });
+      }
+    }
   }
 }
 
