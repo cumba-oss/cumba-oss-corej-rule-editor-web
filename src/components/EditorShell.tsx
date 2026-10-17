@@ -536,14 +536,18 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
           // instead of answering STALE forever (RE1, review MED-3)
           dispatch({ type: "rebase", path, savedContent: "", blob: null });
         }
-        await refreshStatus();
-        notifications.show({
-          color: "orange",
-          title: "Workspace changed",
-          message: gone
-            ? "The file was deleted under this tab. Your edits are kept — save again to recreate it."
-            : "The branch or head moved under this tab. Reloaded — save again to keep your edits.",
-        });
+        const now = await refreshStatus();
+        // a 404 after a branch switched elsewhere is not a deletion: the other branch lacks it
+        const switched = !!now?.branch && now.branch !== stamp.branch;
+        let message =
+          "The branch or head moved under this tab. Reloaded — save again to keep your edits.";
+        if (gone && switched) {
+          message = `The workspace switched from ${stamp.branch} to ${now.branch}, which has no ${path}. Your edits are kept — saving creates it on ${now.branch}.`;
+        } else if (gone) {
+          message =
+            "The file was deleted under this tab. Your edits are kept — save again to recreate it.";
+        }
+        notifications.show({ color: "orange", title: "Workspace changed", message });
       } else if (p.code === "DEFAULT_BRANCH") {
         notifications.show({
           color: "orange",
@@ -708,15 +712,27 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     }
   }, []);
 
+  /**
+   * Runs a branch operation with a fresh stamp. `tabs` decides, against the very status the
+   * stamp comes from, what happens to the open tabs once the op succeeded: `carry` them
+   * ({@link carryTabs}), `close` them all, or `{ abort }` before the op with the reason shown
+   * (the workspace is no longer where the caller's guard decided).
+   */
   const branchOp = useCallback(
     async (
       op: (stamp: editor.Expect) => ReturnType<typeof editor.switchBranch>,
       title: string,
-      carry?: () => Promise<void>,
+      tabs: (status: StatusT) => "carry" | "close" | { abort: string } = () => "close",
     ): Promise<boolean> => {
       const retry = async (): Promise<boolean> => {
-        const stamp = await expect();
-        if (!stamp) return false;
+        const s = await refreshStatus();
+        if (!s?.branch || !s.head) return false;
+        const stamp: editor.Expect = { branch: s.branch, head: s.head };
+        const plan = tabs(s);
+        if (typeof plan === "object") {
+          notifications.show({ color: "orange", title: "Workspace changed", message: plan.abort });
+          return false;
+        }
         const r = await op(stamp);
         if (r.problem) {
           if (r.problem.code === "DIRTY_TREE") {
@@ -728,7 +744,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
           notifyProblem(title, r.problem);
           return false;
         }
-        if (carry) await carry();
+        if (plan === "carry") await carryTabs();
         else dispatch({ type: "closeAll" });
         await refreshStatus();
         void refreshTree();
@@ -737,7 +753,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       };
       return retry();
     },
-    [expect, uncommitted, refreshStatus, refreshTree],
+    [uncommitted, refreshStatus, refreshTree, carryTabs],
   );
 
   const switchBranch = useCallback(
@@ -754,13 +770,18 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
    * From the default branch the open tabs move with the user (PI-C1: nothing can be saved there,
    * and the branch starts from the tabs' base); from a feature branch the new branch's content
    * differs from the tabs' base, so unsaved buffers are still left behind only on request.
+   * The first status read only decides whether to ask; the carry is decided again from the status
+   * the create's stamp comes from (inside `branchOp`'s retry). An unreadable status aborts (it is
+   * reported by `refreshStatus`), and a workspace switched off the default branch in between
+   * aborts too: the guard was skipped, so closing the tabs would lose the edits unasked.
    */
   const createBranch = useCallback(
     async (name: string): Promise<boolean> => {
       const s = await refreshStatus();
-      const fromDefault = !!s?.branch && s.branch === s.defaultBranch;
+      if (!s?.branch || !s.head) return false;
+      const guarded = s.branch !== s.defaultBranch;
       if (
-        !fromDefault &&
+        guarded &&
         !(await guardUnsaved("New branch", `Discard unsaved edits and create ${name}`))
       ) {
         return false;
@@ -768,10 +789,16 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       return branchOp(
         (stamp) => editor.createBranch(name, stamp),
         "New branch",
-        fromDefault ? carryTabs : undefined,
+        (now) => {
+          if (now.branch === now.defaultBranch) return "carry";
+          if (guarded) return "close";
+          return {
+            abort: `The workspace is now on ${now.branch}, not the default branch — nothing was created and your edits are kept. Try again.`,
+          };
+        },
       );
     },
-    [refreshStatus, guardUnsaved, branchOp, carryTabs],
+    [refreshStatus, guardUnsaved, branchOp],
   );
 
   const deleteBranch = useCallback(async (name: string): Promise<boolean> => {

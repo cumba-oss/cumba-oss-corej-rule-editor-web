@@ -432,6 +432,75 @@ describe("EditorShell — a branch created from the default branch keeps the edi
     expect(fake.branch).toBe("feature/x");
   });
 
+  it("an unreadable status at the create aborts: no discard dialog, no branch, the edit kept", async () => {
+    const user = userEvent.setup();
+    onMain();
+    const { container } = renderShell();
+    await refusedOnDefault(user, container);
+    let reads = 0;
+    fake.onStatus = () =>
+      ++reads === 1 ? fake.problem(503, "UNAVAILABLE", "status down") : undefined;
+    await createFromPicker(user, "feature/fix");
+    expect(await screen.findByText("status down (UNAVAILABLE)")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Discard unsaved edits and create/ }),
+    ).not.toBeInTheDocument();
+    expect(fake.mutations.filter((m) => m.path === "/api/branches")).toHaveLength(0);
+    expect(fake.branch).toBe("main");
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    expect(bufferText(container)).toContain("# x");
+  });
+
+  it("a switch to a feature branch between the reads carries nothing: the create aborts", async () => {
+    const user = userEvent.setup();
+    onMain();
+    const { container } = renderShell();
+    await refusedOnDefault(user, container);
+    let reads = 0;
+    fake.onStatus = () => {
+      if (++reads === 2) {
+        // another tab switched the workspace after the create's first read
+        fake.branch = "feature/x";
+        fake.head = "aaaa111";
+      }
+    };
+    await createFromPicker(user, "feature/fix");
+    expect(
+      await screen.findByText(/now on feature\/x, not the default branch/),
+    ).toBeInTheDocument();
+    expect(fake.mutations.filter((m) => m.path === "/api/branches")).toHaveLength(0);
+    expect(fake.branch).toBe("feature/x");
+    expect(screen.queryByText("Edits carried")).not.toBeInTheDocument();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    expect(bufferText(container)).toContain("# x");
+  });
+
+  it("a STALE save whose file is gone because the branch was switched elsewhere names the switch", async () => {
+    const user = userEvent.setup();
+    const { container } = renderShell();
+    await openRule(user);
+    // another tab switched the workspace to a branch without this file, after the save's stamp
+    let reads = 0;
+    fake.onStatus = () => {
+      if (++reads === 2) {
+        fake.branch = "feature/other";
+        fake.head = "cccc333";
+      }
+    };
+    fake.nextWriteProblem = { status: 409, code: "STALE" };
+    fake.files.delete(RULE);
+    editBuffer(container, "# mine\n");
+    await saveActive(user);
+    expect(await screen.findByText("Workspace changed")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `The workspace switched from feature/x to feature/other, which has no ${RULE}. Your edits are kept — saving creates it on feature/other.`,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/deleted under this tab/)).not.toBeInTheDocument();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+  });
+
   it("a STALE save of a deleted file keeps the buffer, and the next save recreates the file", async () => {
     const user = userEvent.setup();
     const { container } = renderShell();

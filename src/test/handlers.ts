@@ -49,6 +49,11 @@ export class FakeWorkspace {
    * (`origin/<default>`) differs from the open tabs' (PLAN-bugfix-pre-release-backlog RE1, review L2).
    */
   onCreateBranch: (() => void) | null = null;
+  /**
+   * Runs at the start of every `GET /api/status`: a test switches the workspace here (another
+   * tab did) or answers with a problem instead (an unreadable status) — the fold of PACK I RE1.
+   */
+  onStatus: (() => Response | void) | null = null;
   /** Every mutating request seen, with the CSRF header it carried. */
   mutations: { method: string; path: string; csrf: string | null; body: unknown }[] = [];
   loginAttempts: { login: string; token: string }[] = [];
@@ -145,6 +150,7 @@ export class FakeWorkspace {
     this.nextPushProblem = null;
     this.nextSwitchProblem = null;
     this.onCreateBranch = null;
+    this.onStatus = null;
     this.mutations = [];
     this.loginAttempts = [];
     this.loginAnswer = "ok";
@@ -272,6 +278,8 @@ export class FakeWorkspace {
       }),
       http.get("/api/status", () => {
         if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        const answer = this.onStatus?.();
+        if (answer) return answer;
         return HttpResponse.json({
           branch: this.branch,
           head: this.head,
