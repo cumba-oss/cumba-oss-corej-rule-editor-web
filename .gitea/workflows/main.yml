@@ -67,7 +67,16 @@ jobs:
           #    and it fails loudly outside a usable checkout rather than skipping.
           fetch-depth: 0
 
+      # Maven deps and plugins are needed from the very first Maven pass, so
+      # restore at the top. Saved in a separate `if: always()` step at the end
+      # of the job (not the combined actions/cache@v4), so a run that downloads
+      # new deps and then fails still persists them. Keyed on the poms: the
+      # save is SKIPPED when this restore hit the exact key (`cache-hit`) -
+      # actions/cache would otherwise re-pack and re-upload the same entry on
+      # every run. Identical in every repo - check_ci_report_steps.py (meta repo)
+      # guards it.
       - name: Restore Maven dependencies
+        id: maven-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
@@ -189,9 +198,16 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+      # Save even on failure (`always()`) so downloaded deps warm the next run,
+      # but only when the restore was not an exact hit (see the restore step).
+      # ZSTD_CLEVEL=1: the jars are already zip-compressed, so a higher zstd
+      # level buys almost nothing for much more CPU (needs zstd in the image;
+      # without it actions/cache falls back to gzip and ignores this).
       - name: Save Maven dependencies
         uses: actions/cache/save@v4
-        if: always()
+        if: ${{ always() && steps.maven-cache.outputs.cache-hit != 'true' }}
+        env:
+          ZSTD_CLEVEL: 1
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
