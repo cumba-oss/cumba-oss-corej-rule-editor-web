@@ -141,12 +141,31 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Pack each report tree into ONE archive before uploading it: Gitea's
+      # artifact v3 backend stores every uploaded FILE as one action_artifact
+      # row, and the unpacked trees were thousands of rows per run (1.43 M rows
+      # by 2026-10-20, whose expiry cleanup hung for 13 days). Identical in
+      # every repo — check_ci_report_steps.py (meta repo) guards it.
+      - name: Pack coverage report
+        if: always()
+        run: |
+          pack() {  # pack <artifact-name> <find -path pattern>...
+            local out="target/ci-reports/$1.tar.gz" p expr=() dirs=()
+            shift
+            for p in "$@"; do expr+=(-o -path "$p"); done
+            mapfile -d '' dirs < <(find . -path '*/node_modules' -prune -o \
+              -type d \( "${expr[@]:1}" \) -prune -print0)
+            if [ ${#dirs[@]} -eq 0 ]; then echo "::warning::nothing to pack for $out"; return 0; fi
+            mkdir -p target/ci-reports && tar -czf "$out" "${dirs[@]}"
+          }
+          pack coverage-report './coverage'
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v3
         with:
           name: coverage-report
-          path: coverage/**
+          path: target/ci-reports/coverage-report.tar.gz
           if-no-files-found: warn
           retention-days: 7
 
