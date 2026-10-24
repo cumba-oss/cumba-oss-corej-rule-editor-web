@@ -304,6 +304,14 @@ describe("new scenarios", () => {
     ).toEqual(["AESEQ", "RFSTDTC", "AETERM", "USUBJID"]);
   });
 
+  it("writes a length only when it is positive (the .cdt parser refuses length=0)", () => {
+    expect(colLine({ name: "A", type: "Char", length: 0, attrs: {} })).toBe("col A type=Char");
+    expect(colLine({ name: "A", type: "Char", length: -1, attrs: {} })).toBe("col A type=Char");
+    expect(colLine({ name: "A", type: "Char", length: 1, attrs: {} })).toBe(
+      "col A type=Char length=1",
+    );
+  });
+
   it("composes a scenario from the rule with one empty row per dataset", () => {
     const text = newScenarioFromRule(
       "CDISC-AD0002",

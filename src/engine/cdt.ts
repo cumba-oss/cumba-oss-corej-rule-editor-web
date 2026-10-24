@@ -257,7 +257,8 @@ export function columnFor(name: string, analysis: AnalysisT | null): ColumnT {
 export function colLine(c: ColumnT): string {
   const parts = [`col ${c.name}`, `type=${c.type ?? "Char"}`];
   if (c.label) parts.push(`label="${c.label.replace(/"/g, "'")}"`);
-  if (c.length !== undefined && c.length !== null) parts.push(`length=${c.length}`);
+  // The parser refuses `length=0` (TS-068); the Java writers guard `> 0` the same way.
+  if (c.length !== undefined && c.length !== null && c.length > 0) parts.push(`length=${c.length}`);
   if (c.format) parts.push(`format=${c.format}`);
   if (c.codelist) parts.push(`codelist=${c.codelist}`);
   for (const [k, v] of Object.entries(c.attrs ?? {}))
