@@ -85,11 +85,26 @@ describe("BranchDialog", () => {
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
-  it("hides creation and deletion in read-only mode", async () => {
-    renderDialog({ canCreate: false });
+  it("hides creation but offers deletion in read-only mode (RS-Q1 (c))", async () => {
+    // the server lets a read-only session delete its own local branches; only creation needs
+    // edit mode
+    const user = userEvent.setup();
+    fake.branches.push({
+      name: "feature/done",
+      kind: "LOCAL",
+      head: "dddd",
+      current: false,
+      isDefault: false,
+      unpushed: { unpushed: false, hasTrackingRef: false, aheadCount: 0, behindCount: 0 },
+    });
+    const props = renderDialog({ canCreate: false });
     await screen.findByText("default · read-only");
     expect(screen.queryByRole("button", { name: "Create" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "delete" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/New branch from/)).not.toBeInTheDocument();
+    const deletes = screen.getAllByRole("button", { name: "delete" });
+    expect(deletes).toHaveLength(1);
+    await user.click(deletes[0]);
+    expect(props.onDelete).toHaveBeenCalledWith("feature/done");
   });
 
   it("reports a server problem", async () => {

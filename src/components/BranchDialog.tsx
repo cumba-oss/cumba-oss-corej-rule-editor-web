@@ -17,7 +17,11 @@ import type { BranchInfoT, BranchesT } from "../api/types";
 interface Props {
   opened: boolean;
   onClose: () => void;
-  /** Edit mode: offers "New branch from default…" (the server refuses it otherwise). */
+  /**
+   * Edit mode: offers "New branch from default…" (the server refuses it otherwise). Deleting a
+   * pushed, non-current local branch is offered in both modes: a read-only session may delete its
+   * own local branches (RS-Q1 (c)).
+   */
   canCreate: boolean;
   onSwitch: (name: string) => Promise<boolean>;
   onCreate: (name: string) => Promise<boolean>;
@@ -96,7 +100,7 @@ function BranchBody({ onClose, canCreate, onSwitch, onCreate, onDelete }: Omit<P
                   busy={busy}
                   onSwitch={() => run(() => onSwitch(b.name ?? ""))}
                   onDelete={
-                    canCreate && !b.current && !b.isDefault && !b.unpushed?.unpushed
+                    !b.current && !b.isDefault && !b.unpushed?.unpushed
                       ? () => run(() => onDelete(b.name ?? ""))
                       : undefined
                   }
