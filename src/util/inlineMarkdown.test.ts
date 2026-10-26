@@ -22,7 +22,7 @@ describe("firstSentence", () => {
 
   it("splits the owner's empty(x) example after the code span", () => {
     const summary =
-      'True when the value is missing or `""`. The positive spellings `non_empty` / `present` exist.';
+      'True when the value is missing or `""`. The positive spelling is `not empty(x)`.';
     expect(firstSentence(summary).first).toBe('True when the value is missing or `""`.');
   });
 
