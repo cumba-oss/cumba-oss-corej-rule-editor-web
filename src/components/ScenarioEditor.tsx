@@ -46,8 +46,9 @@ export function isMissing(cell: string): boolean {
 /**
  * A scenario tab (PLAN-rule-editor §5.6): two views of one document, the text being the truth.
  * The Grid view is one sub-tab per dataset block (`POST /api/cdt/parse`); every grid edit is a
- * `POST /api/cdt/splice` of the text the grid was parsed from — a `CDT_UNREPRESENTABLE` answer is
- * shown and nothing changes. The expectations header edits the `#test … expect=`,
+ * `POST /api/cdt/splice` of the text the grid was parsed from — a `CDT_UNREPRESENTABLE` (or a
+ * `CDT_HEADER_READ_ONLY`: label / attrs / fence differ — read-only) answer is shown and nothing
+ * changes. The expectations header edits the `#test … expect=`,
  * `#expectViolationCount` and `#expectViolationAt` lines in place.
  *
  * Splices are serialized (review 2): while one is in flight, or while the grid shows a parse of

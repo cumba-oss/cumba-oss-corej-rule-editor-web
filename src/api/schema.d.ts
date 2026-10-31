@@ -150,7 +150,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rewrite one dataset block of a scenario text from the grid, addressed by its index (else the first block of its name); everything else stays byte for byte (400 CDT_UNREPRESENTABLE with the engine's message) */
+        /** Rewrite one dataset block of a scenario text from the grid, addressed by its index (else the first block of its name); everything else stays byte for byte (400 CDT_UNREPRESENTABLE with the engine's message); the dataset line (label, attrs, fence) is read-only — a differing one answers 400 CDT_HEADER_READ_ONLY */
         post: operations["cdtSplice"];
         delete?: never;
         options?: never;
@@ -536,6 +536,7 @@ export interface components {
         };
         CdtSplice: {
             content?: string;
+            /** @description the block as /api/cdt/parse returned it with columns / rows edited; name, label, attrs and fence must equal the block's — the dataset line and fence are read-only */
             dataset?: components["schemas"]["Dataset"];
             /**
              * Format: int32

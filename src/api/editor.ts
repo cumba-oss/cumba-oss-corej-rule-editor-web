@@ -199,7 +199,8 @@ export function cdtParse(content: string): Promise<ApiResult<ParsedT>> {
 
 /**
  * Rewrites one dataset block of the text from the grid, addressed by its position in the parse's
- * `datasets` (a scenario may hold two blocks of one name); `400 CDT_UNREPRESENTABLE` is a refusal.
+ * `datasets` (a scenario may hold two blocks of one name); `400 CDT_UNREPRESENTABLE` is a refusal,
+ * and so is `400 CDT_HEADER_READ_ONLY` (label / attrs / fence differ from the block's — read-only).
  */
 export function cdtSplice(
   content: string,
