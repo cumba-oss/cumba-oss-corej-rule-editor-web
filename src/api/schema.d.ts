@@ -682,6 +682,13 @@ export interface components {
             /** @description true exactly while a seed of the store runs (first seed or re-seed) */
             seeding?: boolean;
             storeAvailable?: boolean;
+            /** @description the seeded codetable editions, <ID>@<yyyy-MM-dd>; empty unless seeded or outdated */
+            storeCodetableEditions?: string[];
+            /**
+             * @description the open store's codetables part (G-350): SEEDED, NOT_SEEDED (re-seed with editor.store.seed.codetables-dir), OUTDATED (an older reader wrote it: re-seed) or UNKNOWN without a store
+             * @enum {string}
+             */
+            storeCodetables?: "SEEDED" | "NOT_SEEDED" | "OUTDATED" | "UNKNOWN";
             /**
              * Format: int32
              * @description the open store's format version, -1 without a store
