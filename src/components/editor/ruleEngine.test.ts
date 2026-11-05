@@ -194,6 +194,52 @@ describe("Scope completion", () => {
     expect(complete(doc, doc.length, scoped)!.options.map((o) => o.label)).toContain("AE");
   });
 
+  it("completes Scope.Scenarios entry keys from the schema, never axis values (C-6)", () => {
+    // PLAN-corej-engine-cdash-scenarios C-6: the key arrives with the corpus's rule-check schema
+    // (a list of {Domain, Scenario} objects); its entries are no Include / Exclude axis, so neither
+    // the dataset names nor the variables are offered as their values. (Key completion INSIDE a
+    // list item — Domain / Scenario, as Bindings' name / expression — is no editor feature yet.)
+    const props = FAKE_SCHEMA.properties as Record<string, Record<string, unknown>>;
+    const scenarioSchema = {
+      ...FAKE_SCHEMA,
+      properties: {
+        ...props,
+        Scope: {
+          ...props.Scope,
+          properties: {
+            ...(props.Scope.properties as Record<string, unknown>),
+            Scenarios: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["Domain", "Scenario"],
+                properties: {
+                  Domain: { type: "string", description: "The scenario's domain code" },
+                  Scenario: { type: "string", description: "The exact scenario name" },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const withScenarios = { ...scoped, schema: scenarioSchema };
+    const keyDoc = "Scope:\n  Sc";
+    expect(complete(keyDoc, keyDoc.length, withScenarios)!.options.map((o) => o.label)).toEqual([
+      "Domains",
+      "Classes",
+      "Scenarios",
+    ]);
+    for (const doc of [
+      "Scope:\n  Scenarios:\n  - Domain: ",
+      'Scope:\n  Scenarios:\n  - Domain: "EG"\n    Scenario: ',
+    ]) {
+      const got = (complete(doc, doc.length, withScenarios)?.options ?? []).map((o) => o.label);
+      expect(got, JSON.stringify(doc)).not.toContain("AE");
+      expect(got, JSON.stringify(doc)).not.toContain("USUBJID");
+    }
+  });
+
   it("completes a scalar Scope value too, and nothing without a store", () => {
     const doc = 'Scope:\n  Classes:\n    Include: "EV';
     expect(complete(doc, doc.length, scoped)!.options.map((o) => o.label)).toContain("EVENTS");
