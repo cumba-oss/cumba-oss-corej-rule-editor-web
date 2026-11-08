@@ -194,6 +194,33 @@ describe("Scope completion", () => {
     expect(complete(doc, doc.length, scoped)!.options.map((o) => o.label)).toContain("AE");
   });
 
+  it("offers Subclasses.Within the ADaM structure tokens, as Data_Structures (EG-SCOPE-01)", () => {
+    // PLAN-corej-engine-pack-l-gaps P7: Within names the data structures a subclass condition is
+    // qualified by, so its values are Data_Structures' tokens; Subclasses' own Include / Exclude
+    // stay value-less (the analysis carries no subclass roster)
+    const tokens = ["BASIC DATA STRUCTURE", "SUBJECT LEVEL ANALYSIS DATASET"];
+    for (const doc of [
+      "Scope:\n  Subclasses:\n    Within:\n    - ",
+      "Scope:\n  Subclasses:\n    Within: ",
+      "Scope:\n  Subclasses:\n    Within: [BASIC DATA STRUCTURE, ",
+    ]) {
+      const got = complete(doc, doc.length, scoped)!.options;
+      expect(
+        got.map((o) => o.label),
+        JSON.stringify(doc),
+      ).toEqual(tokens);
+      expect(got[1], JSON.stringify(doc)).toMatchObject({ detail: "ADSL" });
+    }
+    for (const doc of [
+      "Scope:\n  Subclasses:\n    Include:\n    - ",
+      "Scope:\n  Domains:\n    Within:\n    - ",
+    ]) {
+      const got = (complete(doc, doc.length, scoped)?.options ?? []).map((o) => o.label);
+      expect(got, JSON.stringify(doc)).not.toContain("BASIC DATA STRUCTURE");
+      expect(got, JSON.stringify(doc)).not.toContain("AE");
+    }
+  });
+
   it("completes Scope.Scenarios entry keys from the schema, never axis values (C-6)", () => {
     // PLAN-corej-engine-cdash-scenarios C-6: the key arrives with the corpus's rule-check schema
     // (a list of {Domain, Scenario} objects); its entries are no Include / Exclude axis, so neither

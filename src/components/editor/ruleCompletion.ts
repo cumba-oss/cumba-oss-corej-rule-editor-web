@@ -389,6 +389,7 @@ export function applyFunction(name: string) {
  * - `Data_Structures`: the ADaM structure tokens (SUBJECT LEVEL ANALYSIS DATASET, …). An SDTM
  *   dataset's `dataStructure` is its prose structure ("One record per …"), never a token: skipped.
  * - any other axis (`Subclasses`, …): nothing — the analysis carries no values for it.
+ *   (`Subclasses.Within` names structures: `scopeAxisAt` answers it `Data_Structures`.)
  */
 /**
  * An ADaM product key. The scope universe's keys are metadata-store keys
@@ -416,16 +417,21 @@ export function scopeAxisValues(engine: EngineContext, axis: string | undefined)
 
 /**
  * The Scope axis whose values the cursor is at: a list item of `Scope.<axis>.Include` /
- * `.Exclude`, or that key's inline value (a scalar or a flow sequence). Anything else under Scope
- * (`include_split_datasets`, …) is no axis.
+ * `.Exclude`, or that key's inline value (a scalar or a flow sequence). `Scope.Subclasses.Within`
+ * (EG-SCOPE-01) qualifies a subclass condition by the dataset's data structures, so its values are
+ * the `Data_Structures` axis'. Anything else under Scope (`include_split_datasets`, …) is no axis.
  */
 export function scopeAxisAt(ctx: CursorContext): string | undefined {
   const p = ctx.path;
   const included = (k: string | undefined) => k === "Include" || k === "Exclude";
+  const within = (axis: string | undefined, k: string | undefined) =>
+    axis === "Subclasses" && k === "Within" ? "Data_Structures" : undefined;
   if (ctx.kind === "key") {
-    return p.length === 4 && included(p[2]) && p[3] === ITEM ? p[1] : undefined;
+    if (p.length !== 4 || p[3] !== ITEM) return undefined;
+    return included(p[2]) ? p[1] : within(p[1], p[2]);
   }
-  return p.length === 2 && included(ctx.key) ? p[1] : undefined;
+  if (p.length !== 2) return undefined;
+  return included(ctx.key) ? p[1] : within(p[1], ctx.key);
 }
 
 /** A YAML scalar on one line: where its text starts and how it is quoted. */
