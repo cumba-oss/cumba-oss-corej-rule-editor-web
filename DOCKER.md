@@ -17,7 +17,9 @@ CI also publishes both as images, built from each repo's release zip by `Dockerf
 (PLAN-ci-snapshots-and-container-images): `docker.io/p300/corej-rule-editor-web` and
 `docker.io/p300/corej-rule-editor-rest`, tagged `X.Y.Z` + `latest` per release and
 `X.Y.Z-SNAPSHOT` + `sha-<short commit>` per push to main (each repo's README, § Container image).
-The compose file below still builds from the sources.
+The compose file below still builds from the sources; ready-to-run stacks of the published images,
+the rest app on another host included, are in the deploy repo
+[`cumba-oss-corej-deploy`](https://github.com/cumba-oss/cumba-oss-corej-deploy) (`rule-editor/`).
 
 Status: the same recipe ran for the internal twin — rootless Podman in WSL2, first as the pod of
 step 5b (2026-10-06), with compose since 2026-10-08 (netavark switched to iptables, step 5b); this
@@ -132,12 +134,21 @@ change the subnet and `EDITOR_TRUSTED_PROXIES` together. A client inside a trust
 told from a proxy, so never trust a wider range; the TLS proxy on the host must append the real
 client to `X-Forwarded-For`.
 
+⚠ **nginx must be in `EDITOR_TRUSTED_PROXIES` in every shape** — plain `http://localhost`
+included. nginx sends the rest app's own name as `Host` (`rule-editor-rest:8081`, so that a proxy
+in front of a remote rest app finds the API's site, step 4 _The upstream_) and the browser's host,
+port included, as `X-Forwarded-Host`. The rest app's CORS check compares the browser's `Origin`
+with the forwarded scheme and host, believed only from a trusted peer: an untrusted nginx meets
+`Origin: http://localhost:8080` with `Host: rule-editor-rest:8081`, and every login answers
+`403 Invalid CORS request`. The compose file, the pod of step 5b and the deploy repo's stacks
+all trust it.
+
 ⚠ **Behind the TLS proxy** the browser's `Origin` is `https://…` while nginx talks plain HTTP to
 the rest app; its CORS check compares the two. nginx therefore forwards the TLS proxy's
-`X-Forwarded-Proto` (its own `$scheme` when there is none), `X-Forwarded-Host` and
-`X-Forwarded-Port` (`docker/nginx.conf`), and the rest app believes them only from a peer in
-`EDITOR_TRUSTED_PROXIES` — nginx, inside the default subnet. Whatever reaches nginx is believed,
-so the TLS proxy must:
+`X-Forwarded-Proto` (its own `$scheme` when there is none), `X-Forwarded-Host` (the browser's
+`Host` when there is none) and `X-Forwarded-Port` (`docker/nginx.conf`), and the rest app believes
+them only from a peer in `EDITOR_TRUSTED_PROXIES` — nginx, inside the default subnet. Whatever
+reaches nginx is believed, so the TLS proxy must:
 
 - **overwrite** `X-Forwarded-Proto` with its own scheme (`https`);
 - keep `Host` as the browser sent it, port included (or set `X-Forwarded-Host`);
@@ -150,6 +161,34 @@ through: add `header_up -X-Forwarded-Port`. An nginx in front needs
 a non-default port (`host:8443`): once it is present the port is no longer taken from `Host`,
 so a proxy on :8443 sending `X-Forwarded-Host $host` gets `403 Invalid CORS request`.
 Without the scheme, every login and save answers `403 Invalid CORS request` (troubleshooting).
+
+### The upstream — `API_UPSTREAM_URL`
+
+nginx proxies `/api`, `/v3/api-docs` and `/swagger-ui*` to `API_UPSTREAM_URL`,
+`http(s)://host[:port]` (default `http://rule-editor-rest:8081`, the compose service):
+
+- **`http`** to a rest app beside nginx (compose, the pod of step 5b).
+- **`https`** to a rest app on **another host**, behind a TLS-terminating proxy of its own (the
+  rest image speaks plain HTTP). nginx sends the upstream's name as SNI and as `Host`, so that
+  proxy serves the API as an ordinary named site — use a **DNS name** the certificate names, not
+  an IP address. The certificate is verified against `API_UPSTREAM_CA_FILE` (default
+  `/etc/ssl/certs/ca-certificates.crt`, the system bundle); for a self-signed or private-CA
+  certificate, mount it and point `API_UPSTREAM_CA_FILE` at it. nginx resolves the name once, at
+  start: a changed address of the rest host needs a restart of `rule-editor-web`. The proxy there
+  must pass nginx's `X-Forwarded-Proto` / `-Host` / `-Port` on **unchanged** and accept them from
+  the web host only, and the rest app's `EDITOR_TRUSTED_PROXIES` must name that proxy, the web
+  host's address as it sees it, and the web host's Docker network — the deploy repo's
+  `rule-editor/compose.remote-rest.yaml` and its README walk through it, with per-proxy snippets.
+
+`docker/20-cumba-upstream.sh` stops the container at start-up on a value nginx would proxy wrongly:
+a scheme other than `http` / `https`, a missing host, **any path** — even a trailing `/`, which
+would make nginx replace the `/api` prefix — a query, an empty or relative `API_UPSTREAM_CA_FILE`
+(whatever the scheme), and for `https` a CA file that does not exist.
+
+⚑ **Renamed:** up to `v0.1.0` the image read `API_UPSTREAM=host:port`. It is now
+`API_UPSTREAM_URL` with the scheme (`API_UPSTREAM=rule-editor-rest:8081` →
+`API_UPSTREAM_URL=http://rule-editor-rest:8081`); a leftover `API_UPSTREAM` stops the container
+with a message naming the new variable, so nothing proxies to the default silently.
 
 ### The brand
 
@@ -213,16 +252,17 @@ podman run -d --pod rule-editor --name rule-editor-rest \
   rule-editor-rest
 
 podman run -d --pod rule-editor --name rule-editor-web \
-  -e API_UPSTREAM=127.0.0.1:8081 -e BRAND=neutral \
+  -e API_UPSTREAM_URL=http://127.0.0.1:8081 -e BRAND=neutral \
   rule-editor-web
 
 podman logs rule-editor-rest | grep Started              # "Started RuleEditorApplication"
 curl -s http://127.0.0.1:8080/api/info
 ```
 
-- `API_UPSTREAM=127.0.0.1:8081`, not `localhost`: in the pod nginx reaches the rest app over the
-  shared loopback, and pinning IPv4 keeps it matching `EDITOR_TRUSTED_PROXIES=127.0.0.1/32` (the
-  compose file's pinned subnet does not exist in a pod).
+- `API_UPSTREAM_URL=http://127.0.0.1:8081`, not `localhost`: in the pod nginx reaches the rest
+  app over the shared loopback, and pinning IPv4 keeps it matching
+  `EDITOR_TRUSTED_PROXIES=127.0.0.1/32` (the compose file's pinned subnet does not exist in a
+  pod) — needed even on `http://localhost` (step 4).
 - After a rebuild, replace only the container that changed:
   `podman rm -f rule-editor-web && podman run … rule-editor-web` (the pod and the rest container
   stay up). Stop everything with `podman pod stop rule-editor`, remove it with
@@ -297,21 +337,23 @@ holds none:
 
 ## Troubleshooting
 
-| symptom                                                                   | cause                                                                                                                                                     |
-| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Could not find artifact net.cumba:cumba-oss-…:<version>-SNAPSHOT`        | a build of `main` with no repository serving the `cumba-oss-*` development snapshots — pass the `maven_settings` secret, or build a release (step 2)      |
-| `cumba brand: BRAND="neutral" has no …/brand.css; available:` (empty)     | an image whose SPA predates the brand kit — rebuild with `--build`                                                                                        |
-| rest exits with `Config data location '/etc/rule-editor/' does not exist` | an image built before the Dockerfile created that directory — rebuild with `--build`                                                                      |
-| login works, every later call answers `401`                               | the browser dropped the `Secure` session cookie: reach the editor over HTTPS or as `http://localhost` (`COOKIE_SECURE=false` only for a throw-away trial) |
-| `401 FORGE_REFUSED` at login                                              | the token cannot read the repository (the forge answers 404 there, not 401)                                                                               |
-| `502 FORGE_UNAVAILABLE`                                                   | the container cannot reach `EDITOR_FORGE_API_URL` (proxy / DNS / TLS inside Docker)                                                                       |
-| a change does not show after `podman-compose up --build`                  | podman-compose rebuilt the images but kept the RUNNING containers on the old ones — `podman-compose down`, then `up --build`; reload with Ctrl+Shift+R    |
-| `"nft" did not return successfully while applying ruleset` (podman)       | netavark cannot program nftables on this kernel (WSL2) — run the pod of step 5b, or switch netavark to iptables                                           |
-| `curl: Recv failure: Connection reset by peer` on `localhost:8080`        | IPv6 (`::1`) through the rootless port forwarding — use `127.0.0.1` (step 5c)                                                                             |
-| `Login refused` / `Request failed (403)`, body `Invalid CORS request`     | the proxy forwarded `Host` without the port: an nginx image older than `proxy_set_header Host $http_host` — rebuild it; any own proxy must keep the port  |
-| the same, only behind the TLS proxy                                       | the TLS proxy sends no `X-Forwarded-Proto: https`, nginx predates forwarding it (rebuild), or nginx is outside `EDITOR_TRUSTED_PROXIES` (step 4)          |
-| `rule-editor-web` logs a Spring banner and `Port 8081 was already in use` | the web image was built from the rest directory (`podman build -t rule-editor-web .` in the wrong place) — build it from the web repo                     |
-| `FORGE_REFUSED` although the token clones fine                            | the token lacks `read:user` (Gitea) — the login probes `GET /user` first (step 6)                                                                         |
+| symptom                                                                   | cause                                                                                                                                                                           |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Could not find artifact net.cumba:cumba-oss-…:<version>-SNAPSHOT`        | a build of `main` with no repository serving the `cumba-oss-*` development snapshots — pass the `maven_settings` secret, or build a release (step 2)                            |
+| `cumba brand: BRAND="neutral" has no …/brand.css; available:` (empty)     | an image whose SPA predates the brand kit — rebuild with `--build`                                                                                                              |
+| rest exits with `Config data location '/etc/rule-editor/' does not exist` | an image built before the Dockerfile created that directory — rebuild with `--build`                                                                                            |
+| login works, every later call answers `401`                               | the browser dropped the `Secure` session cookie: reach the editor over HTTPS or as `http://localhost` (`COOKIE_SECURE=false` only for a throw-away trial)                       |
+| `401 FORGE_REFUSED` at login                                              | the token cannot read the repository (the forge answers 404 there, not 401)                                                                                                     |
+| `502 FORGE_UNAVAILABLE`                                                   | the container cannot reach `EDITOR_FORGE_API_URL` (proxy / DNS / TLS inside Docker)                                                                                             |
+| a change does not show after `podman-compose up --build`                  | podman-compose rebuilt the images but kept the RUNNING containers on the old ones — `podman-compose down`, then `up --build`; reload with Ctrl+Shift+R                          |
+| `"nft" did not return successfully while applying ruleset` (podman)       | netavark cannot program nftables on this kernel (WSL2) — run the pod of step 5b, or switch netavark to iptables                                                                 |
+| `curl: Recv failure: Connection reset by peer` on `localhost:8080`        | IPv6 (`::1`) through the rootless port forwarding — use `127.0.0.1` (step 5c)                                                                                                   |
+| `Login refused` / `Request failed (403)`, body `Invalid CORS request`     | nginx is outside `EDITOR_TRUSTED_PROXIES` (it sends the rest app's name as `Host`, step 4), or an own proxy in front dropped the port from `Host` / `X-Forwarded-Host`          |
+| `cumba upstream: …` and the web container exits                           | `API_UPSTREAM_URL` / `API_UPSTREAM_CA_FILE` refused at start-up (step 4 _The upstream_), or a leftover `API_UPSTREAM` — rename it                                               |
+| `502 Bad Gateway` on `/api` with an `https` upstream                      | nginx could not verify the rest host's certificate (`upstream SSL certificate verify error` in its log): wrong `API_UPSTREAM_CA_FILE`, or a name the certificate does not carry |
+| the same, only behind the TLS proxy                                       | the TLS proxy sends no `X-Forwarded-Proto: https`, nginx predates forwarding it (rebuild), or nginx is outside `EDITOR_TRUSTED_PROXIES` (step 4)                                |
+| `rule-editor-web` logs a Spring banner and `Port 8081 was already in use` | the web image was built from the rest directory (`podman build -t rule-editor-web .` in the wrong place) — build it from the web repo                                           |
+| `FORGE_REFUSED` although the token clones fine                            | the token lacks `read:user` (Gitea) — the login probes `GET /user` first (step 6)                                                                                               |
 
 ## Without Docker
 

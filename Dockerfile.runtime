@@ -1,5 +1,6 @@
 # CI runtime image for the rule editor SPA (PLAN-ci-snapshots-and-container-images D5): nginx +
-# docker/nginx.conf + docker/25-cumba-brand.sh + the built dist. No Node: the SPA was built
+# docker/nginx.conf + docker/20-cumba-upstream.sh + docker/25-cumba-brand.sh + the built dist. No
+# Node: the SPA was built
 # once by the workflow's build job, and the image carries the same bytes as the release zip.
 #
 # Context is THIS REPOSITORY. The build job uploads target/cumba-oss-corej-rule-editor-web-<version>.zip
@@ -19,15 +20,17 @@
 ARG NGINX_IMAGE=nginx:1.27-alpine
 FROM ${NGINX_IMAGE}
 
-ARG API_UPSTREAM=rule-editor-rest:8081
+ARG API_UPSTREAM_URL=http://rule-editor-rest:8081
 COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
 # The official image renders /etc/nginx/templates/*.template with envsubst at start-up,
 # substituting only the variables named in NGINX_ENVSUBST_FILTER (nginx's own $vars survive).
-ENV API_UPSTREAM=${API_UPSTREAM} \
+ENV API_UPSTREAM_URL=${API_UPSTREAM_URL} \
+    API_UPSTREAM_CA_FILE=/etc/ssl/certs/ca-certificates.crt \
     BRAND=neutral \
-    NGINX_ENVSUBST_FILTER="API_UPSTREAM|BRAND"
+    NGINX_ENVSUBST_FILTER="API_UPSTREAM_URL|API_UPSTREAM_CA_FILE|BRAND"
 # ⚠ --chmod=0755 is load-bearing: the entrypoint IGNORES a non-executable script, and an
-# unchecked unknown BRAND would then 404 /brand/brand.css with no error.
+# unchecked upstream or unknown BRAND would then fail later, or not at all.
+COPY --chmod=0755 docker/20-cumba-upstream.sh /docker-entrypoint.d/20-cumba-upstream.sh
 COPY --chmod=0755 docker/25-cumba-brand.sh /docker-entrypoint.d/25-cumba-brand.sh
 COPY image-ctx/corej-rule-editor-web/ /usr/share/nginx/html/
 EXPOSE 80
