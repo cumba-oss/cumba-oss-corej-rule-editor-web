@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { http, HttpResponse } from "msw";
 import { server } from "../test/server";
 import { fake } from "../test/handlers";
@@ -132,5 +134,113 @@ describe("editor api helpers", () => {
       (await editor.switchBranch("main", { branch: "feature/new", head: "0000main" })).data
         ?.current,
     ).toBe("main");
+  });
+});
+
+describe("the API origin from config.js (PLAN-rule-editor-split-origin.md)", () => {
+  const API = "https://editor-api.example.com";
+
+  /**
+   * A fresh client module under `apiBaseUrl` (the client is cached at module level), msw handlers
+   * on both origins, and each request as the client hands it to fetch: its URL, credentials mode
+   * and CSRF header. (Read at fetch, not in the handler: msw's copy of the request drops the
+   * credentials mode.)
+   */
+  async function clientWith(apiBaseUrl: unknown) {
+    window.__CUMBA_EDITOR_CONFIG__ = { apiBaseUrl } as CumbaEditorConfig;
+    const seen: { url: string; credentials: RequestCredentials; csrf: string | null }[] = [];
+    vi.restoreAllMocks(); // one spy at a time: a second would wrap the first
+    const fetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const request = new Request(input, init);
+      seen.push({
+        url: request.url,
+        credentials: request.credentials,
+        csrf: request.headers.get("X-CSRF-TOKEN"),
+      });
+      return fetch(input, init);
+    });
+    for (const origin of [API, "http://localhost"]) {
+      server.use(
+        http.get(`${origin}/api/info`, () =>
+          HttpResponse.json({ service: "corej-rule-editor-rest", version: "t" }),
+        ),
+        http.get(`${origin}/api/session/csrf`, ({ request }) =>
+          HttpResponse.json({
+            headerName: "X-CSRF-TOKEN",
+            parameterName: "_csrf",
+            token: `token-of-${new URL(request.url).host}`,
+          }),
+        ),
+        http.post(`${origin}/api/session/logout`, () => new HttpResponse(null, { status: 204 })),
+      );
+    }
+    vi.resetModules();
+    const fresh = await import("./client");
+    return { fresh, seen };
+  }
+
+  afterEach(() => {
+    delete window.__CUMBA_EDITOR_CONFIG__;
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it("sends every request to the configured origin, with credentials", async () => {
+    const { fresh, seen } = await clientWith(API);
+    expect((await fresh.call(fresh.api.GET("/api/info"))).data?.service).toBe(
+      "corej-rule-editor-rest",
+    );
+    expect((await fresh.call(fresh.api.POST("/api/session/logout"))).problem).toBeUndefined();
+    // the CSRF token is read from the API origin too, with the session cookie, and attached
+    expect(seen).toEqual([
+      { url: `${API}/api/info`, credentials: "include", csrf: null },
+      { url: `${API}/api/session/csrf`, credentials: "include", csrf: null },
+      {
+        url: `${API}/api/session/logout`,
+        credentials: "include",
+        csrf: "token-of-editor-api.example.com",
+      },
+    ]);
+  });
+
+  it("takes only the origin of a configured URL", async () => {
+    const { fresh, seen } = await clientWith(`${API}/`);
+    await fresh.call(fresh.api.GET("/api/info"));
+    expect(seen.map((s) => s.url)).toEqual([`${API}/api/info`]);
+  });
+
+  it("stays on the page's origin, credentials untouched, when the config names none", async () => {
+    for (const none of [undefined, "", "not a url", "ftp://editor-api.example.com", 42]) {
+      const { fresh, seen } = await clientWith(none);
+      await fresh.call(fresh.api.GET("/api/info"));
+      await fresh.call(fresh.api.POST("/api/session/logout"));
+      expect(seen, String(none)).toEqual([
+        { url: "http://localhost/api/info", credentials: "same-origin", csrf: null },
+        { url: "http://localhost/api/session/csrf", credentials: "same-origin", csrf: null },
+        {
+          url: "http://localhost/api/session/logout",
+          credentials: "same-origin",
+          csrf: "token-of-localhost",
+        },
+      ]);
+    }
+  });
+
+  it("sends no credentials when the configured origin is the page's own", async () => {
+    const { fresh, seen } = await clientWith("http://localhost/");
+    await fresh.call(fresh.api.GET("/api/info"));
+    expect(seen).toEqual([
+      { url: "http://localhost/api/info", credentials: "same-origin", csrf: null },
+    ]);
+  });
+});
+
+describe("public/config.js", () => {
+  it("ships the same-origin default, the global the client reads", () => {
+    const source = readFileSync(resolve(__dirname, "../../public/config.js"), "utf8");
+    const win: { __CUMBA_EDITOR_CONFIG__?: CumbaEditorConfig } = {};
+    new Function("window", source)(win);
+    expect(win.__CUMBA_EDITOR_CONFIG__).toEqual({ apiBaseUrl: "" });
   });
 });

@@ -1,0 +1,120 @@
+#!/bin/sh
+# The API's own origin for a split deployment (PLAN-rule-editor-split-origin.md): the SPA at
+# https://editor.example.com calls the REST app at https://editor-api.example.com directly.
+#
+#   API_BASE_URL   empty or unset: the API is on the SPA's own origin (nginx proxies /api - the
+#                  default). Else an absolute ORIGIN, https://host[:port] - http:// only for
+#                  localhost / 127.0.0.1. A single trailing / is stripped; any path, query or
+#                  fragment is refused (a path would miss the REST app's /api/** CORS registration,
+#                  and its Secure cookie needs https).
+#
+# Written at every container start:
+#   - /usr/share/nginx/html/config.js - window.__CUMBA_EDITOR_CONFIG__ = { apiBaseUrl: "..." },
+#     which index.html loads before the bundle and src/api/client.ts reads; changing API_BASE_URL
+#     and restarting the container is all it takes, nothing is kept from an earlier start;
+#   - the normalised API_BASE_URL, EXPORTED, which docker/nginx.conf renders into the CSP's
+#     connect-src, and "|API_BASE_URL" appended to NGINX_ENVSUBST_FILTER so the render
+#     substitutes it (the Dockerfiles' filter stays the four web repos' shared one).
+# With API_BASE_URL set, API_UPSTREAM_URL must be https://<the API host>: the /api proxy of this
+# container stays a working fallback, and the image default (http://rule-editor-rest:8081, a
+# compose service that a split deployment has not got) would stop nginx at start ("host not
+# found in upstream").
+#
+# ⚠ SOURCED, not executed - the reason for the .envsh suffix: the official image's
+# /docker-entrypoint.sh sources /docker-entrypoint.d/*.envsh and executes *.sh, in `sort -V`
+# order, all in one shell. Only a sourced script can change the environment that the image's
+# 20-envsubst-on-templates.sh renders the template with. Hence:
+#   - the name sorts BEFORE 20-cumba-upstream.sh and 20-envsubst-on-templates.sh ("20-cumba-a" <
+#     "20-cumba-u" < "20-e"), so the values are checked and exported before the template is
+#     rendered with them (the test asserts the order against the image's own file names);
+#   - a refusal is `exit 1`, which ends the entrypoint's loop and stops the container; ⛔ never
+#     `exit 0` (it would skip every later script) and never `return` a non-zero status;
+#   - it runs under `set -eu` (the image's 15-local-resolvers.envsh sets it, sourced, before this
+#     file): every expansion has a default, every test that may fail sits in an if;
+#   - its helper names start with cumba_api_ and are unset at the end.
+# ⚠ The entrypoint IGNORES a script that is not executable: the Dockerfile copies this file with
+# --chmod=0755, and it is committed with mode 755. CUMBA_HTML_ROOT is for the test
+# (scripts/api-base-entrypoint.test.ts).
+
+cumba_api_fail() {
+    echo "cumba api base: $*" >&2
+    exit 1
+}
+
+cumba_api_base="${API_BASE_URL-}"
+case "$cumba_api_base" in
+    */) cumba_api_base="${cumba_api_base%/}" ;;
+esac
+
+if [ -n "$cumba_api_base" ]; then
+    case "$cumba_api_base" in
+        https://*) cumba_api_scheme=https ;;
+        http://*) cumba_api_scheme=http ;;
+        *) cumba_api_fail "API_BASE_URL=\"${API_BASE_URL-}\" must be empty (the API on this origin) or https://host[:port]" ;;
+    esac
+    cumba_api_authority="${cumba_api_base#*://}"
+    case "$cumba_api_authority" in
+        */* | *\?* | *\#*)
+            cumba_api_fail "API_BASE_URL=\"${API_BASE_URL-}\" has a path, query or fragment: give the API's origin, https://host[:port], nothing after it" ;;
+        *@*)
+            cumba_api_fail "API_BASE_URL=\"${API_BASE_URL-}\" carries user information: give https://host[:port] only" ;;
+    esac
+    # host: a DNS name / IPv4 address, or a bracketed IPv6 address; then an optional :port. Only
+    # these characters, so the value is safe in the CSP header and in config.js.
+    if ! printf '%s' "$cumba_api_authority" | grep -Eq '^([A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$'; then
+        cumba_api_fail "API_BASE_URL=\"${API_BASE_URL-}\" has no valid host[:port] after $cumba_api_scheme:// (a DNS name, an IPv4 address or a [bracketed] IPv6 address)"
+    fi
+    cumba_api_port=$(printf '%s' "$cumba_api_authority" | sed -n 's/^.*[^:]:\([0-9]*\)$/\1/p')
+    if [ -n "$cumba_api_port" ]; then
+        if [ "$cumba_api_port" -lt 1 ] || [ "$cumba_api_port" -gt 65535 ]; then
+            cumba_api_fail "API_BASE_URL=\"${API_BASE_URL-}\" has port $cumba_api_port, outside 1-65535"
+        fi
+    fi
+    if [ "$cumba_api_scheme" = http ]; then
+        case "$cumba_api_authority" in
+            localhost | localhost:* | 127.0.0.1 | 127.0.0.1:*) ;;
+            *) cumba_api_fail "API_BASE_URL=\"${API_BASE_URL-}\" is plain http: the session cookie is Secure, so only https://host[:port] works (http:// for localhost / 127.0.0.1 only)" ;;
+        esac
+    fi
+    # SO3: the /api proxy stays, so it must reach the API's host - never the image default
+    case "${API_UPSTREAM_URL-}" in
+        https://*) ;;
+        *) cumba_api_fail "API_BASE_URL is set, so API_UPSTREAM_URL=\"${API_UPSTREAM_URL-}\" must be https://<the API host>[:port]: the /api proxy stays a fallback, and the image default http://rule-editor-rest:8081 names a compose service a split deployment has not got (nginx would not start)" ;;
+    esac
+fi
+
+# config.js: the value is validated above to host characters only, and JSON-escaped anyway -
+# input is never spliced into JavaScript unescaped.
+cumba_api_root="${CUMBA_HTML_ROOT:-/usr/share/nginx/html}"
+cumba_api_json=$(printf '%s' "$cumba_api_base" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/</\\u003c/g')
+if ! {
+    printf '%s\n' \
+        "// Written at container start by /docker-entrypoint.d/20-cumba-api-base.envsh from API_BASE_URL" \
+        "// (PLAN-rule-editor-split-origin.md). \"\" = the API is on this page's origin." \
+        "window.__CUMBA_EDITOR_CONFIG__ = { apiBaseUrl: \"$cumba_api_json\" };" \
+        > "$cumba_api_root/config.js.tmp" &&
+        mv -f "$cumba_api_root/config.js.tmp" "$cumba_api_root/config.js"
+} 2>/dev/null; then
+    rm -f "$cumba_api_root/config.js.tmp" 2>/dev/null || true
+    if [ -n "$cumba_api_base" ]; then
+        cumba_api_fail "cannot write $cumba_api_root/config.js (a read-only file system?): API_BASE_URL needs it rewritten at start-up"
+    fi
+    echo "cumba api base: $cumba_api_root/config.js is not writable; the shipped same-origin default stays"
+fi
+
+export API_BASE_URL="$cumba_api_base"
+if [ -n "${NGINX_ENVSUBST_FILTER-}" ]; then
+    case "|$NGINX_ENVSUBST_FILTER|" in
+        *"|API_BASE_URL|"*) ;;
+        *) export NGINX_ENVSUBST_FILTER="$NGINX_ENVSUBST_FILTER|API_BASE_URL" ;;
+    esac
+fi
+
+if [ -n "$cumba_api_base" ]; then
+    echo "cumba api base: the SPA calls the API at $cumba_api_base (connect-src allows it; /api still proxies to ${API_UPSTREAM_URL-})"
+else
+    echo "cumba api base: the API is on this origin (/api proxied to ${API_UPSTREAM_URL-})"
+fi
+
+unset cumba_api_base cumba_api_scheme cumba_api_authority cumba_api_port cumba_api_root cumba_api_json
+unset -f cumba_api_fail

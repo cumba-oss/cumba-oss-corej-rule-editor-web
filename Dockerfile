@@ -52,12 +52,18 @@ COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
 ENV API_UPSTREAM_URL=${API_UPSTREAM_URL} \
     API_UPSTREAM_CA_FILE=/etc/ssl/certs/ca-certificates.crt \
     BRAND=neutral \
+    API_BASE_URL="" \
     NGINX_ENVSUBST_FILTER="API_UPSTREAM_URL|API_UPSTREAM_CA_FILE|BRAND"
 # ⚠ --chmod=0755 is load-bearing: the entrypoint IGNORES a non-executable script ("Ignoring … not
 # executable"), and an unchecked unknown BRAND would then 404 /brand/brand.css and render the
 # defaults with no error; an unchecked API_UPSTREAM_URL with a path would silently strip /api.
 # 20 runs before the image's 20-envsubst-on-templates.sh (the values are checked before the
 # render), 25 after it.
+# The split deployment (PLAN-rule-editor-split-origin.md): API_BASE_URL="" keeps the API on this
+# origin; https://host[:port] makes the SPA call the API there (DOCKER.md). The script is SOURCED
+# (.envsh), sorts before 20-cumba-upstream.sh and the render, writes config.js, exports the
+# normalised value and appends API_BASE_URL to NGINX_ENVSUBST_FILTER for the CSP's connect-src.
+COPY --chmod=0755 docker/20-cumba-api-base.envsh /docker-entrypoint.d/20-cumba-api-base.envsh
 COPY --chmod=0755 docker/20-cumba-upstream.sh /docker-entrypoint.d/20-cumba-upstream.sh
 COPY --chmod=0755 docker/25-cumba-brand.sh /docker-entrypoint.d/25-cumba-brand.sh
 COPY --from=build /src/dist/ /usr/share/nginx/html/

@@ -190,6 +190,43 @@ would make nginx replace the `/api` prefix — a query, an empty or relative `AP
 `API_UPSTREAM_URL=http://rule-editor-rest:8081`); a leftover `API_UPSTREAM` stops the container
 with a message naming the new variable, so nothing proxies to the default silently.
 
+### The API on a host of its own — `API_BASE_URL`
+
+For an API that must be served under its own hostname (its own TLS, WAF or scaling): the SPA at
+`https://editor.example.com`, the rest app at `https://editor-api.example.com`, and the browser
+calls the API **directly** (PLAN-rule-editor-split-origin.md). Both must be **sibling subdomains
+of one site** — a cross-site pair cannot work (`SameSite=Lax` session cookie, session-bound CSRF
+token). Every other deployment leaves `API_BASE_URL` empty, the default.
+
+`rule-editor-web`:
+
+- `API_BASE_URL=https://editor-api.example.com` — the API's **origin**, `https://host[:port]`
+  (`http://` only for `localhost` / `127.0.0.1`); a single trailing `/` is stripped, any path,
+  query or fragment is refused. At every start `docker/20-cumba-api-base.envsh` writes it to the
+  SPA's `config.js` and allows it in the page's CSP `connect-src`; change it and restart the
+  container, nothing is kept from an earlier start.
+- `API_UPSTREAM_URL=https://editor-api.example.com` — **required** with `API_BASE_URL`: `/api` on
+  the SPA's origin keeps working as a fallback through nginx (_The upstream_ above, CA file
+  included), and the image default `http://rule-editor-rest:8081` names a compose service a split
+  deployment has not got — nginx would not start. The script refuses anything but `https://`
+  here.
+
+The rest app, behind its own TLS proxy:
+
+- `EDITOR_CORS_ALLOWEDORIGINS=https://editor.example.com` — the SPA's origin, exactly (several:
+  comma-separated). The API then answers that origin's preflight and credentialed requests.
+- `EDITOR_TRUSTED_PROXIES` — the API's own TLS proxy: the browser reaches the API through it now,
+  not through nginx.
+- ⛔ **No `server.servlet.session.cookie.domain`.** Only the API host needs the session cookie: the
+  host-only cookie it sets rides on the SPA's credentialed same-site requests under
+  `SameSite=Lax`. A cookie domain would send the cookie that holds the forge token to every
+  `*.example.com` host.
+
+The `/api` fallback sends `Host: <API host>` and the SPA's host as `X-Forwarded-Host`: if the
+API's proxy passes that on, the request is same-origin to the rest app; if it overwrites it, the
+request is cross-origin from the SPA's origin, which the allow-list holds — either way not `403`.
+The deploy repo's `rule-editor/compose.split-origin.yaml` and its README walk through the shape.
+
 ### The brand
 
 `BRAND=<name>` in the environment of `rule-editor-web` selects the look (`neutral` by default,
@@ -350,6 +387,8 @@ holds none:
 | `curl: Recv failure: Connection reset by peer` on `localhost:8080`        | IPv6 (`::1`) through the rootless port forwarding — use `127.0.0.1` (step 5c)                                                                                                   |
 | `Login refused` / `Request failed (403)`, body `Invalid CORS request`     | nginx is outside `EDITOR_TRUSTED_PROXIES` (it sends the rest app's name as `Host`, step 4), or an own proxy in front dropped the port from `Host` / `X-Forwarded-Host`          |
 | `cumba upstream: …` and the web container exits                           | `API_UPSTREAM_URL` / `API_UPSTREAM_CA_FILE` refused at start-up (step 4 _The upstream_), or a leftover `API_UPSTREAM` — rename it                                               |
+| `cumba api base: …` and the web container exits                           | `API_BASE_URL` is not empty or an origin `https://host[:port]`, or it is set and `API_UPSTREAM_URL` is not `https://` (step 4 _The API on a host of its own_)                   |
+| split deployment: every call fails, the browser console names CORS        | the rest app's `EDITOR_CORS_ALLOWEDORIGINS` lacks the SPA's exact origin (scheme, host and port)                                                                                |
 | `502 Bad Gateway` on `/api` with an `https` upstream                      | nginx could not verify the rest host's certificate (`upstream SSL certificate verify error` in its log): wrong `API_UPSTREAM_CA_FILE`, or a name the certificate does not carry |
 | the same, only behind the TLS proxy                                       | the TLS proxy sends no `X-Forwarded-Proto: https`, nginx predates forwarding it (rebuild), or nginx is outside `EDITOR_TRUSTED_PROXIES` (step 4)                                |
 | `rule-editor-web` logs a Spring banner and `Port 8081 was already in use` | the web image was built from the rest directory (`podman build -t rule-editor-web .` in the wrong place) — build it from the web repo                                           |

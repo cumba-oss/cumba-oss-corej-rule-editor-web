@@ -1,7 +1,7 @@
 # CI runtime image for the rule editor SPA (PLAN-ci-snapshots-and-container-images D5): nginx +
-# docker/nginx.conf + docker/20-cumba-upstream.sh + docker/25-cumba-brand.sh + the built dist. No
-# Node: the SPA was built
-# once by the workflow's build job, and the image carries the same bytes as the release zip.
+# docker/nginx.conf + docker/20-cumba-api-base.envsh + docker/20-cumba-upstream.sh +
+# docker/25-cumba-brand.sh + the built dist. No Node: the SPA was built once by the workflow's
+# build job, and the image carries the same bytes as the release zip.
 #
 # Context is THIS REPOSITORY. The build job uploads target/cumba-oss-corej-rule-editor-web-<version>.zip
 # (the release zip, on every push; its root IS the dist); the publish-image job of
@@ -27,9 +27,11 @@ COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
 ENV API_UPSTREAM_URL=${API_UPSTREAM_URL} \
     API_UPSTREAM_CA_FILE=/etc/ssl/certs/ca-certificates.crt \
     BRAND=neutral \
+    API_BASE_URL="" \
     NGINX_ENVSUBST_FILTER="API_UPSTREAM_URL|API_UPSTREAM_CA_FILE|BRAND"
 # ⚠ --chmod=0755 is load-bearing: the entrypoint IGNORES a non-executable script, and an
 # unchecked upstream or unknown BRAND would then fail later, or not at all.
+COPY --chmod=0755 docker/20-cumba-api-base.envsh /docker-entrypoint.d/20-cumba-api-base.envsh
 COPY --chmod=0755 docker/20-cumba-upstream.sh /docker-entrypoint.d/20-cumba-upstream.sh
 COPY --chmod=0755 docker/25-cumba-brand.sh /docker-entrypoint.d/25-cumba-brand.sh
 COPY image-ctx/corej-rule-editor-web/ /usr/share/nginx/html/

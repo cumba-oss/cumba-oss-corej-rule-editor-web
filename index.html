@@ -9,6 +9,10 @@
          nginx CSP forbids inline script), brand.css is whatever the server maps /brand/ to. vite-ignore
          keeps the build from resolving them; %BASE_URL% keeps them right under a non-root base. -->
     <script src="%BASE_URL%theme-init.js" vite-ignore></script>
+    <!-- The deployment's runtime configuration (PLAN-rule-editor-split-origin.md): the API's origin,
+         "" = this one. Rewritten by the nginx image at start-up from API_BASE_URL; loaded before
+         the bundle, which reads it once (src/api/client.ts). -->
+    <script src="%BASE_URL%config.js" vite-ignore></script>
     <link rel="stylesheet" href="%BASE_URL%brand/brand.css" vite-ignore />
   </head>
   <body>

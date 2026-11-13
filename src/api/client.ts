@@ -1,16 +1,40 @@
 import createClient, { type Client, type Middleware } from "openapi-fetch";
 import type { paths } from "./schema";
 
-/**
- * Same-origin base URL for every request. In dev the Vite server proxies `/api` → the rest app;
- * in prod the SPA is served from the rest jar's `static/` (bundled) or by a reverse proxy that
- * forwards `/api` (PLAN-rule-editor §4.2) — the browser sees ONE origin either way, so the
- * session cookie and the CSRF token need no cross-site handling.
- */
-function resolveBaseUrl(): string {
+/** This page's origin (jsdom and a non-browser caller: `http://localhost`). */
+function pageOrigin(): string {
   return typeof window !== "undefined" && window.location?.origin
     ? window.location.origin
     : "http://localhost";
+}
+
+/**
+ * The API's origin from the deployment's runtime configuration (`public/config.js`, rewritten by
+ * the nginx image from `API_BASE_URL`; PLAN-rule-editor-split-origin.md SO1), or `null` when it
+ * names none — empty, absent, or not an http(s) URL. Only the origin is taken: the API lives
+ * under `/api` of it.
+ */
+function configuredOrigin(): string | null {
+  const value = typeof window !== "undefined" ? window.__CUMBA_EDITOR_CONFIG__?.apiBaseUrl : "";
+  if (typeof value !== "string" || value === "") return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The base URL of every request: the configured API origin, else this page's origin. The usual
+ * shapes are same-origin — in dev the Vite server proxies `/api` → the rest app; in prod the SPA
+ * is served from the rest jar's `static/` (bundled) or by a reverse proxy that forwards `/api`
+ * (PLAN-rule-editor §4.2). The split shape (SPA and API on sibling subdomains of one site) sets
+ * the API's origin in `config.js`; the rest app then lists the SPA's origin in
+ * `editor.cors.allowed-origins`.
+ */
+function resolveBaseUrl(): string {
+  return configuredOrigin() ?? pageOrigin();
 }
 
 /** Methods that carry a CSRF token (everything Spring Security treats as mutating). */
@@ -56,7 +80,13 @@ let client: Client<paths> | undefined;
 
 function getClient(): Client<paths> {
   if (!client) {
-    client = createClient<paths>({ baseUrl: resolveBaseUrl() });
+    const baseUrl = resolveBaseUrl();
+    // Cross-origin, the session cookie rides only with credentials "include" (fetch's default is
+    // "same-origin"); a same-origin request stays exactly as it was. The CSRF token comes from a
+    // response body (fetchCsrf), never a cookie, so it needs nothing more.
+    client = createClient<paths>(
+      baseUrl === pageOrigin() ? { baseUrl } : { baseUrl, credentials: "include" },
+    );
     client.use(csrfMiddleware);
   }
   return client;
