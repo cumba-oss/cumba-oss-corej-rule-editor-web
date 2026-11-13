@@ -30,6 +30,20 @@ if [ -n "${API_UPSTREAM+set}" ]; then
 fi
 
 url="${API_UPSTREAM_URL-}"
+ca="${API_UPSTREAM_CA_FILE-}"
+
+# A line break first: the checks below match line by line (grep), so a value holding a newline
+# could pass them with a valid first line and smuggle the rest into the rendered configuration.
+nl=$(printf '\n_')
+nl=${nl%_}
+cr=$(printf '\r')
+for name in API_UPSTREAM_URL API_UPSTREAM_CA_FILE; do
+    if [ "$name" = API_UPSTREAM_URL ]; then value=$url; else value=$ca; fi
+    case "$value" in
+        *"$nl"* | *"$cr"*) fail "$name contains a line break - give a single line" ;;
+    esac
+done
+
 [ -n "$url" ] || fail "API_UPSTREAM_URL is empty - set it to http://host[:port] or https://host[:port]"
 
 case "$url" in
@@ -55,7 +69,6 @@ if [ -n "$port" ] && { [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; }; then
     fail "API_UPSTREAM_URL=\"$url\" has port $port, outside 1-65535"
 fi
 
-ca="${API_UPSTREAM_CA_FILE-}"
 if ! printf '%s' "$ca" | grep -Eq '^/[A-Za-z0-9._/+@=,:-]*$'; then
     fail "API_UPSTREAM_CA_FILE=\"$ca\" must be an absolute file path (letters, digits and ._/+@=,:- only), even for an http upstream - unset it for the image's default bundle"
 fi

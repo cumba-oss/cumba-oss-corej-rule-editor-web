@@ -146,6 +146,26 @@ describe("docker/20-cumba-upstream.sh", () => {
     }
   });
 
+  it.skipIf(!HAS_SH)("refuses a line break in either value (it would inject configuration)", () => {
+    // the other checks match line by line: a valid first line must not carry a second one
+    for (const bad of [
+      "http://rest:8080\n;include /etc/passwd",
+      "http://rest\r",
+      "\nhttp://rest",
+    ]) {
+      const r = upstream(bad);
+      expect(r.rc, JSON.stringify(bad)).toBe(1);
+      expect(r.err).toContain("API_UPSTREAM_URL contains a line break");
+    }
+    for (const bad of [`${ca}\n;include /etc/passwd`, `${ca}\r`]) {
+      for (const url of ["http://rest:8080", "https://api.example.com"]) {
+        const r = upstream(url, bad);
+        expect(r.rc, JSON.stringify(bad)).toBe(1);
+        expect(r.err).toContain("API_UPSTREAM_CA_FILE contains a line break");
+      }
+    }
+  });
+
   it.skipIf(!HAS_SH)("checks that the CA file exists for https only", () => {
     const missing = path.join(dir, "missing.crt");
     const r = upstream("https://api.example.com", missing);
