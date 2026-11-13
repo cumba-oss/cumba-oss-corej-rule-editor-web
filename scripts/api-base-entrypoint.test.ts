@@ -143,12 +143,17 @@ describe("docker/20-cumba-api-base.envsh", () => {
       ["http://editor-api.example.com", "is plain http"],
       ["http://[::1]:8081", "is plain http"],
       ["http://localhost.example.com", "is plain http"],
+      // review RV-O11-M M1: the regex matches line by line - a newline must not slip through
+      [`${API}\n`, "holds a control character"],
+      [`${API}\nx" always; add_header X-Injected 1`, "holds a control character"],
+      [`${API}\r`, "holds a control character"],
+      [`https://editor-api.example.com\t:8443`, "holds a control character"],
     ];
     for (const [bad, message] of cases) {
       const r = split(bad);
       expect(r.rc, bad).toBe(1);
       expect(r.err, bad).toContain(message);
-      expect(r.err, bad).toContain("cumba api base: API_BASE_URL=");
+      expect(r.err, bad).toContain("cumba api base: API_BASE_URL");
       expect(configJs(), bad).toBeUndefined(); // nothing written before the refusal
     }
   });
@@ -311,6 +316,14 @@ describe("in the image's entrypoint", () => {
     expect(r.rendered).not.toContain("${API_BASE_URL}");
   });
 
+  it.skipIf(!HAS_LOOP_TOOLS)("stops a value with a newline before the render (M1)", () => {
+    const r = entrypoint({ API_BASE_URL: `${API}\n`, API_UPSTREAM_URL: UPSTREAM });
+    expect(r.rc).not.toBe(0);
+    expect(r.err).toContain("holds a control character");
+    expect(r.rendered).toBeUndefined();
+    expect(configJs()).toBeUndefined();
+  });
+
   it.skipIf(!HAS_LOOP_TOOLS)("stops the start on a refusal, before the render", () => {
     const r = entrypoint({ API_BASE_URL: `${API}/api`, API_UPSTREAM_URL: UPSTREAM });
     expect(r.rc).not.toBe(0);
@@ -340,6 +353,13 @@ describe("the image, the template and the page are wired to it", () => {
       expect(lines).toContain('API_BASE_URL="" \\');
     },
   );
+
+  it("names no substituted variable in a comment (envsubst renders comments too)", () => {
+    const comments = read("docker/nginx.conf")
+      .split("\n")
+      .filter((l) => l.trimStart().startsWith("#") && l.includes("${"));
+    expect(comments).toEqual([]);
+  });
 
   it("allows API_BASE_URL in the SPA's connect-src, and nowhere else", () => {
     const lines = code("docker/nginx.conf");

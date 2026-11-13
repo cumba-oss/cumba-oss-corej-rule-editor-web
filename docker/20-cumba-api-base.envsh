@@ -42,6 +42,13 @@ cumba_api_fail() {
 }
 
 cumba_api_base="${API_BASE_URL-}"
+# Control characters first (review RV-O11-M M1): the grep below matches LINE by line, so a value
+# with a newline would pass on its first line and carry the rest into the CSP header and
+# config.js. The value is not echoed back: it may hold a newline.
+case "$cumba_api_base" in
+    *[[:cntrl:]]*)
+        cumba_api_fail "API_BASE_URL holds a control character (a newline, a tab, a carriage return): give https://host[:port] on one line" ;;
+esac
 case "$cumba_api_base" in
     */) cumba_api_base="${cumba_api_base%/}" ;;
 esac

@@ -150,6 +150,7 @@ describe("the API origin from config.js (PLAN-rule-editor-split-origin.md)", () 
     window.__CUMBA_EDITOR_CONFIG__ = { apiBaseUrl } as CumbaEditorConfig;
     const seen: { url: string; credentials: RequestCredentials; csrf: string | null }[] = [];
     vi.restoreAllMocks(); // one spy at a time: a second would wrap the first
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const fetch = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const request = new Request(input, init);
@@ -177,7 +178,7 @@ describe("the API origin from config.js (PLAN-rule-editor-split-origin.md)", () 
     }
     vi.resetModules();
     const fresh = await import("./client");
-    return { fresh, seen };
+    return { fresh, seen, warn };
   }
 
   afterEach(() => {
@@ -224,6 +225,21 @@ describe("the API origin from config.js (PLAN-rule-editor-split-origin.md)", () 
           csrf: "token-of-localhost",
         },
       ]);
+    }
+  });
+
+  it("warns once per client on a set value it cannot use, never on an empty one", async () => {
+    for (const bad of ["not a url", "https://1.2.3.4.5", "ftp://editor-api.example.com", 42]) {
+      const { fresh, warn } = await clientWith(bad);
+      await fresh.call(fresh.api.GET("/api/info"));
+      await fresh.call(fresh.api.GET("/api/info"));
+      expect(warn, String(bad)).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain(`apiBaseUrl ${JSON.stringify(bad)}`);
+    }
+    for (const none of [undefined, ""]) {
+      const { fresh, warn } = await clientWith(none);
+      await fresh.call(fresh.api.GET("/api/info"));
+      expect(warn, String(none)).not.toHaveBeenCalled();
     }
   });
 

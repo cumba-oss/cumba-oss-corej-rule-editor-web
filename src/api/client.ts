@@ -12,17 +12,26 @@ function pageOrigin(): string {
  * The API's origin from the deployment's runtime configuration (`public/config.js`, rewritten by
  * the nginx image from `API_BASE_URL`; PLAN-rule-editor-split-origin.md SO1), or `null` when it
  * names none — empty, absent, or not an http(s) URL. Only the origin is taken: the API lives
- * under `/api` of it.
+ * under `/api` of it. A set value that is unusable (one the browser's URL parser refuses although
+ * the image let it through, e.g. `https://1.2.3.4.5`) falls back to this page's origin with a
+ * console warning, so the operator's mistake is visible (review RV-O11-M L1).
  */
 function configuredOrigin(): string | null {
-  const value = typeof window !== "undefined" ? window.__CUMBA_EDITOR_CONFIG__?.apiBaseUrl : "";
-  if (typeof value !== "string" || value === "") return null;
+  const value: unknown =
+    typeof window !== "undefined" ? window.__CUMBA_EDITOR_CONFIG__?.apiBaseUrl : undefined;
+  if (value === undefined || value === "") return null;
   try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
+    if (typeof value === "string") {
+      const url = new URL(value);
+      if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+    }
   } catch {
-    return null;
+    // reported below
   }
+  console.warn(
+    `config.js: apiBaseUrl ${JSON.stringify(value)} is not an http(s) URL; the API is taken from this page's origin`,
+  );
+  return null;
 }
 
 /**
