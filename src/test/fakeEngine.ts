@@ -430,6 +430,8 @@ export class FakeEngine {
   holdAnalyse: Promise<void> | null = null;
   /** When set, splices wait for this promise before answering (to test concurrent edits). */
   holdSplice: Promise<void> | null = null;
+  /** When set, grid parses wait for this promise before answering (to test a stale parse). */
+  holdParse: Promise<void> | null = null;
   /** How many analyses have answered (a held one counts once it is released). */
   analysesAnswered = 0;
   /** The next run's report override. */
@@ -458,6 +460,7 @@ export class FakeEngine {
     this.holdRun = null;
     this.holdAnalyse = null;
     this.holdSplice = null;
+    this.holdParse = null;
     this.analysesAnswered = 0;
     this.nextReport = null;
   }
@@ -753,6 +756,7 @@ export class FakeEngine {
       }),
       http.post("/api/cdt/parse", async ({ request }) => {
         const body = (await request.json()) as { content: string };
+        if (this.holdParse) await this.holdParse;
         return HttpResponse.json(parseCdt(body.content));
       }),
       http.post("/api/cdt/splice", async ({ request }) => {

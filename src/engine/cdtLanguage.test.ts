@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { StringStream } from "@codemirror/language";
+import { ensureSyntaxTree, StringStream } from "@codemirror/language";
+import { classHighlighter, highlightTree } from "@lezer/highlight";
 import { EditorState } from "@codemirror/state";
 import { cdtLanguage, cdtParser, type CdtState } from "./cdtLanguage";
 
 /** Every styled token of `text`, line by line, as `[text, style]`. */
-function tokens(text: string): [string, string][] {
+function tokens(text: string, split: RegExp = /\r?\n/): [string, string][] {
   const state: CdtState = cdtParser.startState!(2);
   const out: [string, string][] = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(split)) {
     const stream = new StringStream(line, 4, 2);
     if (line === "") {
       cdtParser.blankLine?.(state, 2);
@@ -20,6 +21,17 @@ function tokens(text: string): [string, string][] {
       stream.start = stream.pos;
     }
   }
+  return out;
+}
+
+/** The highlighted ranges of `doc` through a real editor state: `[text, class]`. */
+function highlighted(doc: string): [string, string][] {
+  const state = EditorState.create({ doc, extensions: [cdtLanguage] });
+  const tree = ensureSyntaxTree(state, state.doc.length, 5000)!;
+  const out: [string, string][] = [];
+  highlightTree(tree, classHighlighter, (from, to, cls) =>
+    out.push([state.sliceDoc(from, to), cls]),
+  );
   return out;
 }
 
@@ -83,8 +95,30 @@ describe("cdtLanguage", () => {
     expect(t.some(([text]) => text.includes("# not a comment"))).toBe(false);
   });
 
-  it("reads CRLF line ends like LF", () => {
-    expect(tokens(SCENARIO.replace(/\n/g, "\r\n"))).toEqual(tokens(SCENARIO));
+  it("reads CRLF line ends like LF, raw and through the editor", () => {
+    // raw: lines that still end in "\r" (a split on "\n" alone) style exactly like LF lines
+    const raw = tokens(SCENARIO.replace(/\n/g, "\r\n"), /\n/).map(([t, st]) => [t.trimEnd(), st]);
+    expect(raw).toEqual(tokens(SCENARIO).map(([t, st]) => [t.trimEnd(), st]));
+    // through CodeMirror: a CRLF document highlights token for token like the LF one
+    expect(highlighted(SCENARIO.replace(/\n/g, "\r\n"))).toEqual(highlighted(SCENARIO));
+    expect(highlighted(SCENARIO).length).toBeGreaterThan(20);
+  });
+
+  it("reads an indented row comment as a comment, as the loader trims first", () => {
+    const t = tokens(["dataset AE", "col A", "---", "   # indented", "x", "---"].join("\n"));
+    expect(t).toContainEqual(["   # indented", "comment"]);
+  });
+
+  it("closes the rows only on the opener's exact fence; another dash line is a row", () => {
+    const t = tokens(["dataset AE", "col A", "-----", "---", "------", "-----", "#c"].join("\n"));
+    expect(t.filter(([, st]) => st === "keyword").map(([x]) => x)).toEqual([
+      "dataset",
+      "col",
+      "-----",
+      "-----",
+    ]);
+    // outside the block again after the closer
+    expect(t.at(-1)).toEqual(["#c", "comment"]);
   });
 
   it("accepts a custom fence length and a second block after the closing fence", () => {
@@ -130,8 +164,9 @@ describe("cdtLanguage", () => {
     ]);
   });
 
-  it("is a CodeMirror language with # line comments", () => {
+  it("declares no comment token, so the comment toggle cannot strip a directive's #", () => {
     const state = EditorState.create({ doc: SCENARIO, extensions: [cdtLanguage] });
-    expect(state.languageDataAt<{ line: string }>("commentTokens", 0)[0]).toEqual({ line: "#" });
+    expect(state.languageDataAt("commentTokens", 0)).toEqual([]);
+    expect(state.languageDataAt("commentTokens", SCENARIO.indexOf("#test"))).toEqual([]);
   });
 });

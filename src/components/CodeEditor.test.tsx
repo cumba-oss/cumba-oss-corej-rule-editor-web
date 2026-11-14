@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
+import { StateEffect, Transaction } from "@codemirror/state";
 import { foldedRanges, syntaxTree } from "@codemirror/language";
 import { currentCompletions, startCompletion } from "@codemirror/autocomplete";
 import { renderWithProviders } from "../test/renderWithProviders";
@@ -370,6 +371,19 @@ describe("CodeEditor — .cdt scenarios (PLAN-feature-rule-editor-extras RX1)", 
     const view = viewOf(container);
     const end = view.state.doc.length;
     act(() => view.dispatch({ selection: { anchor: end } }));
+    // RV-O12-M-B L4c: a reconfigure (a rebuilt extension set) is what the ref avoids; spy on it
+    const spy = vi.spyOn(view, "dispatch");
+    const sawReconfigure = () =>
+      spy.mock.calls.some((args) =>
+        args.some(
+          (a) =>
+            (a instanceof Transaction && a.reconfigured) ||
+            (!(a instanceof Transaction) &&
+              [a?.effects ?? []]
+                .flat()
+                .some((e) => e.is(StateEffect.reconfigure) || e.is(StateEffect.appendConfig))),
+        ),
+      );
     rerender(
       <CodeEditor
         label="s.cdt"
@@ -380,6 +394,7 @@ describe("CodeEditor — .cdt scenarios (PLAN-feature-rule-editor-extras RX1)", 
       />,
     );
     expect(viewOf(container)).toBe(view);
+    expect(sawReconfigure(), "a new catalogue rebuilt the extension set").toBe(false);
     act(() => {
       startCompletion(view);
     });
@@ -390,5 +405,17 @@ describe("CodeEditor — .cdt scenarios (PLAN-feature-rule-editor-extras RX1)", 
           .sort(),
       ).toEqual(["#dictionaries", "#runLevel", "#test"]),
     );
+    // in-code control: the spy does see a reconfigure (another language rebuilds the set)
+    rerender(
+      <CodeEditor
+        label="s.cdt"
+        language="yaml"
+        value={CDT}
+        onChange={vi.fn()}
+        directives={FAKE_DIRECTIVES}
+      />,
+    );
+    expect(sawReconfigure()).toBe(true);
+    spy.mockRestore();
   });
 });

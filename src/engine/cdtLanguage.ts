@@ -11,9 +11,10 @@ import { StreamLanguage, type StreamParser } from "@codemirror/language";
  *   value a string, a numeric value a number; `# text` (a hash and a space) or a lone `#` is a
  *   comment, as the parser reads it.
  * - A header: `dataset` / `col` keywords, the name a propertyName, `key=` / quoted values as above.
- * - A row: a missing sentinel (`.`, `._`, `.A`…`.Z`) is an atom, a numeric cell a number. A row's
- *   comment is a line whose FIRST character is `#` (the loader's rule); a `#` inside a row is cell
- *   text.
+ * - A row: a missing sentinel (`.`, `._`, `.A`…`.Z`) is an atom, a numeric cell a number. A row
+ *   line that starts with `#` once trimmed is a comment (the loader trims first); a `#` inside a
+ *   row is cell text. Only the opener's exact fence closes the rows; another dash line is a row.
+ * - No `commentTokens`: the comment toggle would strip a directive's `#`.
  */
 
 type Region = "start" | "prelude" | "body";
@@ -28,6 +29,8 @@ export interface CdtState {
   positional: number;
   /** The next token is the value of a `key=` just read. */
   value: boolean;
+  /** The fence that opened the current block's rows: only the same fence closes them. */
+  opener: string;
 }
 
 const FENCE = /^-{3,}$/;
@@ -54,11 +57,13 @@ function classify(line: string, state: CdtState): LineKind {
     state.region = "body";
   }
   if (state.fences === 1) {
-    if (FENCE.test(t)) {
+    // the loader closes the rows only on the opener's exact fence; another dash line is data
+    if (t === state.opener) {
       state.fences = 2;
       return "fence";
     }
-    if (line.startsWith("#")) return "comment";
+    // the loader trims a row line before it looks for `#`, so an indented comment is one too
+    if (t.startsWith("#")) return "comment";
     return t === "" ? "text" : "row";
   }
   if (t.startsWith("#")) return "comment";
@@ -70,6 +75,7 @@ function classify(line: string, state: CdtState): LineKind {
     if (/^col(?:\s|$)/.test(t)) return "col";
     if (FENCE.test(t)) {
       state.fences = 1;
+      state.opener = t;
       return "fence";
     }
   }
@@ -121,7 +127,14 @@ function rowToken(stream: Parameters<StreamParser<CdtState>["token"]>[0]) {
 
 export const cdtParser: StreamParser<CdtState> = {
   name: "cdt",
-  startState: () => ({ region: "start", fences: 2, line: "text", positional: 0, value: false }),
+  startState: () => ({
+    region: "start",
+    fences: 2,
+    line: "text",
+    positional: 0,
+    value: false,
+    opener: "",
+  }),
   copyState: (s) => ({ ...s }),
   token(stream, state) {
     if (stream.sol()) {
@@ -153,7 +166,8 @@ export const cdtParser: StreamParser<CdtState> = {
         return null;
     }
   },
-  languageData: { commentTokens: { line: "#" } },
+  // no commentTokens: a line comment is "# " and a directive is "#name", so the generic toggle
+  // (Ctrl+/) would strip the "#" of a directive and break the prelude (RV-O12-M-B L3)
 };
 
 /** The `.cdt` language support for CodeMirror. */

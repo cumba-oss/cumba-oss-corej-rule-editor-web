@@ -140,6 +140,26 @@ export function CodeEditor({
   useEffect(() => {
     onSaveRef.current = onSave;
   }, [onSave]);
+  // react-codemirror reconfigures the editor whenever `onChange` or `basicSetup` changes
+  // identity; a parent's inline arrow and an inline object would rebuild the extension set on
+  // every render (RV-O12-M-B L4c), so both are held stable
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+  const stableOnChange = useCallback((v: string) => onChangeRef.current(v), []);
+  const basicSetup = useMemo(
+    () => ({
+      lineNumbers: true,
+      // a .cdt has nothing to fold: an empty gutter would only take room
+      foldGutter: language === "yaml" || language === "json",
+      highlightActiveLine: true,
+      highlightActiveLineGutter: false,
+      // completion comes from the language extensions (rule / cdt), not basicSetup's
+      autocompletion: false,
+    }),
+    [language],
+  );
   useEffect(() => {
     engineRef.current = engine ?? EMPTY_CONTEXT;
   }, [engine]);
@@ -302,21 +322,13 @@ export function CodeEditor({
         ref={cmRef}
         onCreateEditor={onCreateEditor}
         value={value}
-        onChange={onChange}
+        onChange={stableOnChange}
         readOnly={readOnly}
         theme={codeTheme(colorScheme)}
         height="100%"
         style={{ flex: 1, minHeight: 0, overflow: "auto" }}
         extensions={extensions}
-        basicSetup={{
-          lineNumbers: true,
-          // a .cdt has nothing to fold: an empty gutter would only take room
-          foldGutter: language === "yaml" || language === "json",
-          highlightActiveLine: true,
-          highlightActiveLineGutter: false,
-          // Completion arrives with the authoring API (phase 3); off until then.
-          autocompletion: false,
-        }}
+        basicSetup={basicSetup}
       />
     </Box>
   );
