@@ -3,6 +3,7 @@ import type { ApiResult } from "../api/client";
 import * as editor from "../api/editor";
 import type {
   AnalysisT,
+  DirectiveInfoT,
   FunctionInfoT,
   RelatedRuleT,
   RunReportT,
@@ -185,12 +186,22 @@ export function useAnalyses(
   return { byPath, retry, target, forgetDisk };
 }
 
-/** The branch's schema (`null` = none, `undefined` = not loaded yet) and the function catalogue. */
+/** The directive catalogue before it loads (one identity, so the editor's ref is not churned). */
+const NO_DIRECTIVES: DirectiveInfoT[] = [];
+
+/**
+ * The branch's schema (`null` = none, `undefined` = not loaded yet), the function catalogue and
+ * the `.cdt` directive catalogue, loaded once per branch epoch (a failed load reads as empty).
+ */
 export function useCatalogues(epoch: string, enabled: boolean) {
   const [schema, setSchema] = useState<{ epoch: string; value: JsonSchema | null } | null>(null);
   const [functions, setFunctions] = useState<{ epoch: string; value: FunctionInfoT[] } | null>(
     null,
   );
+  const [directives, setDirectives] = useState<{
+    epoch: string;
+    value: DirectiveInfoT[];
+  } | null>(null);
   useEffect(() => {
     if (!enabled) return undefined;
     let cancelled = false;
@@ -202,6 +213,10 @@ export function useCatalogues(epoch: string, enabled: boolean) {
       if (cancelled) return;
       setFunctions({ epoch, value: r.problem ? [] : (r.data.functions ?? []) });
     });
+    void editor.cdtDirectives().then((r) => {
+      if (cancelled) return;
+      setDirectives({ epoch, value: r.problem ? [] : (r.data.directives ?? []) });
+    });
     return () => {
       cancelled = true;
     };
@@ -209,6 +224,7 @@ export function useCatalogues(epoch: string, enabled: boolean) {
   return {
     schema: schema?.epoch === epoch ? schema.value : null,
     functions: functions?.epoch === epoch ? functions.value : [],
+    directives: directives?.epoch === epoch ? directives.value : NO_DIRECTIVES,
   };
 }
 

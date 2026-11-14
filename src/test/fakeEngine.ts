@@ -4,6 +4,7 @@ import type {
   ColumnT,
   DatasetT,
   DiagnosticT,
+  DirectiveInfoT,
   DirectiveT,
   EngineInfoT,
   FunctionInfoT,
@@ -78,6 +79,30 @@ export const FAKE_SCHEMA: JsonSchema = {
     binding: { type: "object", properties: { name: {}, expression: { type: "string" } } },
   },
 };
+
+/** The `.cdt` directive catalogue the fake server answers (a slice of the engine's 24). */
+export const FAKE_DIRECTIVES: DirectiveInfoT[] = [
+  {
+    name: "#!RuleTest",
+    syntax: "#!RuleTest",
+    summary: "The first non-empty line of every scenario.",
+    sections: {},
+  },
+  {
+    name: "#test",
+    syntax: "#test <CORE-ID> expect=violation|noViolation|skipped|executionError domain=<DATASET>",
+    summary: "Names the rule under test. Required, once.",
+    sections: { Constraints: "- `domain=` must name a `dataset` block of the file." },
+  },
+  {
+    name: "#runLevel",
+    syntax: "#runLevel <LEVEL>",
+    summary: "The run's severity threshold.",
+    sections: { Constraints: "`Reject`, `Error`, `Warning` or `Info`." },
+  },
+  // listed by name only: the branch's page does not describe it
+  { name: "#dictionaries", sections: {} },
+];
 
 export const FAKE_FUNCTIONS: FunctionInfoT[] = [
   {
@@ -675,6 +700,9 @@ export class FakeEngine {
         });
       }),
       http.get("/api/engine/functions", () => HttpResponse.json({ functions: FAKE_FUNCTIONS })),
+      http.get("/api/engine/cdt-directives", () =>
+        HttpResponse.json({ directives: FAKE_DIRECTIVES }),
+      ),
       http.get("/api/engine/schema", () =>
         this.schemaAvailable
           ? HttpResponse.json(FAKE_SCHEMA)

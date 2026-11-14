@@ -6,6 +6,9 @@ import { renderWithProviders } from "../test/renderWithProviders";
 import { fake } from "../test/handlers";
 import type { Tab } from "../state/tabs";
 import { isMissing, ScenarioEditor } from "./ScenarioEditor";
+import { EditorView } from "@codemirror/view";
+import { currentCompletions, startCompletion } from "@codemirror/autocomplete";
+import { FAKE_DIRECTIVES } from "../test/fakeEngine";
 
 const PATH =
   "src/test/resources/net/cumba/corej/core/ruletestsuites/cdisc/CDISC-CG0270/CDISC-CG0270-invalid-AE.cdt";
@@ -84,6 +87,37 @@ describe("isMissing", () => {
   });
 });
 
+describe("ScenarioEditor — Text view (PLAN-feature-rule-editor-extras RX1)", () => {
+  it("opens the scenario in the .cdt language with the directive catalogue", async () => {
+    const content = fake.files.get(PATH)!.content;
+    const { container } = renderWithProviders(
+      <ScenarioEditor
+        tab={tab(content)}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        analysis={null}
+        directives={FAKE_DIRECTIVES}
+      />,
+    );
+    const region = screen.getByRole("region", { name: "CDISC-CG0270-invalid-AE.cdt" });
+    expect(region.querySelector(".cm-foldGutter")).toBeNull();
+    const spans = Array.from(region.querySelectorAll(".cm-line span")).map((s) => s.textContent);
+    expect(spans).toContain("#!RuleTest");
+    expect(spans).toContain("#test");
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const at = view.state.doc.line(2).from;
+    act(() =>
+      view.dispatch({ changes: { from: at, insert: "#ru\n" }, selection: { anchor: at + 3 } }),
+    );
+    act(() => {
+      startCompletion(view);
+    });
+    await waitFor(() =>
+      expect(currentCompletions(view.state).map((c) => c.label)).toContain("#runLevel"),
+    );
+  });
+});
+
 describe("ScenarioEditor — expectations header", () => {
   it("edits the #test, #expectViolationCount and #expectViolationAt lines in place", async () => {
     const user = userEvent.setup();
@@ -139,7 +173,7 @@ describe("ScenarioEditor — grid", () => {
     const onChange = vi.fn();
     renderWithProviders(<Harness initial={tab().content} onChange={onChange} />);
     await user.click(screen.getByRole("radio", { name: "Grid" }));
-    const grid = await screen.findByRole("table", { name: "grid AE" });
+    const grid = await screen.findByRole("grid", { name: "grid AE" });
     expect(screen.getByRole("tab", { name: "AE" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "DM" })).toBeInTheDocument();
     expect(within(grid).getByText("USUBJID")).toBeInTheDocument();
@@ -164,7 +198,7 @@ describe("ScenarioEditor — grid", () => {
     );
     expect(text).toContain("dataset DM\ncol USUBJID type=Char\n---\n01-701-1015\n---");
     // an Escape drops the edit
-    const other = within(await screen.findByRole("table", { name: "grid AE" })).getByLabelText(
+    const other = within(await screen.findByRole("grid", { name: "grid AE" })).getByLabelText(
       "AESEQ row 1",
     );
     await user.type(other, "9{Escape}");
@@ -176,7 +210,7 @@ describe("ScenarioEditor — grid", () => {
     const onChange = vi.fn();
     renderWithProviders(<Harness initial={tab().content} onChange={onChange} />);
     await user.click(screen.getByRole("radio", { name: "Grid" }));
-    await screen.findByRole("table", { name: "grid AE" });
+    await screen.findByRole("grid", { name: "grid AE" });
     await user.click(screen.getByRole("button", { name: "+ row" }));
     await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
     expect(fake.engine.splices[0].rows).toHaveLength(3);
@@ -215,7 +249,7 @@ describe("ScenarioEditor — grid", () => {
     const onChange = vi.fn();
     renderWithProviders(<Harness initial={tab().content} onChange={onChange} />);
     await user.click(screen.getByRole("radio", { name: "Grid" }));
-    const grid = await screen.findByRole("table", { name: "grid AE" });
+    const grid = await screen.findByRole("grid", { name: "grid AE" });
     const cell = within(grid).getByLabelText("AETERM row 1");
     await user.clear(cell);
     await user.type(cell, "a|b{Enter}");
@@ -247,7 +281,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     const onChange = vi.fn();
     renderWithProviders(<PokeHarness initial={tab().content} onChange={onChange} />);
     await user.click(screen.getByRole("radio", { name: "Grid" }));
-    const grid = await screen.findByRole("table", { name: "grid AE" });
+    const grid = await screen.findByRole("grid", { name: "grid AE" });
     const held = gate();
     fake.engine.holdSplice = held.promise;
     const cell = within(grid).getByLabelText("AETERM row 1");
@@ -278,7 +312,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     const onChange = vi.fn();
     renderWithProviders(<Harness initial={tab().content} onChange={onChange} />);
     await user.click(screen.getByRole("radio", { name: "Grid" }));
-    const grid = await screen.findByRole("table", { name: "grid AE" });
+    const grid = await screen.findByRole("grid", { name: "grid AE" });
     const cell = within(grid).getByLabelText("AETERM row 1");
     await user.clear(cell);
     await user.type(cell, "NAUSEA");
@@ -287,12 +321,13 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     await waitFor(() =>
       expect(screen.queryByText(/Re-reading the text|Writing the grid/)).toBeNull(),
     );
-    const next = within(screen.getByRole("table", { name: "grid AE" })).getByLabelText(
+    const next = within(screen.getByRole("grid", { name: "grid AE" })).getByLabelText(
       "AESEQ row 1",
     );
-    expect(next).toHaveFocus();
+    // RX2: Tab committed and moved the active cell; the focus sits on its gridcell
+    expect(next.closest("td")).toHaveFocus();
     expect(
-      within(screen.getByRole("table", { name: "grid AE" })).getByLabelText("AETERM row 1"),
+      within(screen.getByRole("grid", { name: "grid AE" })).getByLabelText("AETERM row 1"),
     ).toHaveValue("NAUSEA");
   });
 
@@ -302,7 +337,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     const commented = tab().content.replace("01-701-1016 | . | 2", "# a note\n01-701-1016 | . | 2");
     renderWithProviders(<Harness initial={commented} onChange={onChange} />);
     await user.click(screen.getByRole("radio", { name: "Grid" }));
-    await screen.findByRole("table", { name: "grid AE" });
+    await screen.findByRole("grid", { name: "grid AE" });
     await user.click(screen.getByRole("button", { name: "+ row" }));
     const dialog = await screen.findByRole("dialog", { name: "Rewrite dataset AE?" });
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -320,7 +355,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     expect(onChange.mock.calls.at(-1)![0]).not.toContain("# a note");
     // the DM block carries none: no question
     await user.click(screen.getByRole("tab", { name: "DM" }));
-    const dm = await screen.findByRole("table", { name: "grid DM" });
+    const dm = await screen.findByRole("grid", { name: "grid DM" });
     await waitFor(() =>
       expect(
         within(screen.getByRole("tabpanel", { name: "DM" })).getByRole("button", { name: "+ row" }),
@@ -363,7 +398,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     const onChange = vi.fn();
     renderWithProviders(<Harness initial={tab().content} onChange={onChange} />);
     await user.click(screen.getByRole("radio", { name: "Grid" }));
-    const grid = await screen.findByRole("table", { name: "grid AE" });
+    const grid = await screen.findByRole("grid", { name: "grid AE" });
     const cell = within(grid).getByLabelText("AESEQ row 1");
     await user.click(cell);
     await user.keyboard("9{Escape}");
@@ -376,5 +411,165 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     await user.keyboard("2{Enter}");
     await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
     expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "HEADACHE", "12"]);
+  });
+});
+
+describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)", () => {
+  /** The `<td>` gridcell of the input labelled `label`. */
+  function cellOf(grid: HTMLElement, label: string): HTMLElement {
+    return within(grid).getByLabelText(label).closest("td") as HTMLElement;
+  }
+
+  async function openGrid(initial = tab().content, onChange = vi.fn()) {
+    const user = userEvent.setup();
+    renderWithProviders(<Harness initial={initial} onChange={onChange} />);
+    await user.click(screen.getByRole("radio", { name: "Grid" }));
+    const grid = await screen.findByRole("grid", { name: "grid AE" });
+    return { user, grid, onChange };
+  }
+
+  /** Waits until the splice's re-parse is in: the grid takes edits again. */
+  async function settled() {
+    await waitFor(() =>
+      expect(screen.queryByText(/Re-reading the text|Writing the grid/)).toBeNull(),
+    );
+  }
+
+  it("is an ARIA grid: one tab stop, gridcells with aria-selected, labels still unique", async () => {
+    const { grid } = await openGrid();
+    const cells = within(grid).getAllByRole("gridcell");
+    expect(cells).toHaveLength(2 * 4); // two rows: the remove cell + three data cells
+    expect(cells.filter((c) => c.tabIndex === 0)).toHaveLength(1);
+    expect(cells.filter((c) => c.getAttribute("aria-selected") === "true")).toHaveLength(1);
+    expect(cellOf(grid, "USUBJID row 1")).toHaveAttribute("aria-selected", "true");
+    // the td repeats no label: the input's label stays unique
+    expect(within(grid).getAllByLabelText("AESEQ row 1")).toHaveLength(1);
+    for (const input of within(grid).getAllByRole("textbox"))
+      expect(input).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("moves the active cell with the arrows, clamped, and Home / End within the row", async () => {
+    const { user, grid } = await openGrid();
+    // past the toolbar and the column headers' buttons: Tab lands on the one gridcell stop
+    for (let i = 0; i < 20 && document.activeElement?.getAttribute("role") !== "gridcell"; i++)
+      await user.tab();
+    expect(cellOf(grid, "USUBJID row 1")).toHaveFocus();
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    expect(cellOf(grid, "AESEQ row 1")).toHaveFocus(); // clamped at the last column
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(cellOf(grid, "AESEQ row 2")).toHaveFocus(); // clamped at the last row
+    expect(cellOf(grid, "AESEQ row 2")).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Home}");
+    expect(cellOf(grid, "USUBJID row 2")).toHaveFocus(); // the first DATA cell
+    await user.keyboard("{ArrowLeft}");
+    expect(within(grid).getByLabelText("remove row 2").closest("td")).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(cellOf(grid, "AESEQ row 2")).toHaveFocus();
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(cellOf(grid, "AESEQ row 1")).toHaveFocus();
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("walks the cells with Tab / Shift+Tab, wrapping at row ends, and leaves past the last", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AESEQ row 1").focus());
+    await user.tab();
+    expect(within(grid).getByLabelText("remove row 2").closest("td")).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(cellOf(grid, "AESEQ row 1")).toHaveFocus();
+    act(() => cellOf(grid, "AESEQ row 2").focus());
+    await user.tab();
+    expect(grid.contains(document.activeElement)).toBe(false);
+  });
+
+  it("starts an edit with Enter or F2 at the end, and with a printable key replacing the cell", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    await user.keyboard("{Enter}");
+    const input = within(grid).getByLabelText("AETERM row 1");
+    expect(input).toHaveFocus();
+    await user.keyboard("S{Enter}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "HEADACHES", "1"]);
+    // Enter committed and moved down; the focus is on that gridcell after the re-parse
+    await settled();
+    expect(cellOf(screen.getByRole("grid", { name: "grid AE" }), "AETERM row 2")).toHaveFocus();
+    await user.keyboard("X");
+    expect(
+      within(screen.getByRole("grid", { name: "grid AE" })).getByLabelText("AETERM row 2"),
+    ).toHaveValue("X");
+    await user.keyboard("{ArrowUp}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+    expect(fake.engine.splices[1].rows![1]).toEqual(["01-701-1016", "X", "2"]);
+    await settled();
+    const g = screen.getByRole("grid", { name: "grid AE" });
+    expect(cellOf(g, "AETERM row 1")).toHaveFocus();
+    await user.keyboard("{F2}7{Escape}");
+    expect(cellOf(g, "AETERM row 1")).toHaveFocus();
+    expect(within(g).getByLabelText("AETERM row 1")).toHaveValue("HEADACHES");
+    expect(fake.engine.splices).toHaveLength(2);
+  });
+
+  it("commits with Tab in edit mode and moves to the next cell", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    await user.keyboard("Z{Tab}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "Z", "1"]);
+    await settled();
+    expect(cellOf(screen.getByRole("grid", { name: "grid AE" }), "AESEQ row 1")).toHaveFocus();
+  });
+
+  it("refuses to start an edit while a splice is in flight, but still moves (C6)", async () => {
+    const { user, grid } = await openGrid();
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    await user.keyboard("Q{Enter}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(await screen.findByText("Writing the grid edit…")).toBeInTheDocument();
+    expect(cellOf(grid, "AETERM row 2")).toHaveFocus();
+    await user.keyboard("W{Enter}{F2}");
+    expect(within(grid).getByLabelText("AETERM row 2")).toHaveValue(".");
+    expect(within(grid).getByLabelText("AETERM row 2")).not.toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(cellOf(grid, "AESEQ row 2")).toHaveFocus();
+    // the remove cell is inert too
+    await user.keyboard("{Home}{ArrowLeft}{Enter} ");
+    held.release();
+    await settled();
+    expect(fake.engine.splices).toHaveLength(1);
+    expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "Q", "1"]);
+  });
+
+  it("removes a row from its row-header cell with Enter or Space, and clamps the active cell", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AESEQ row 2").focus());
+    await user.keyboard("{Home}{ArrowLeft}");
+    const header = within(grid).getByLabelText("remove row 2").closest("td") as HTMLElement;
+    expect(header).toHaveFocus();
+    expect(header).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows).toHaveLength(1);
+    await settled();
+    // row 2 went away: the active cell is clamped to row 1, and the focus put back on it
+    const g = screen.getByRole("grid", { name: "grid AE" });
+    expect(within(g).queryByLabelText("remove row 2")).toBeNull();
+    const row1 = within(g).getByLabelText("remove row 1").closest("td") as HTMLElement;
+    await waitFor(() => expect(row1).toHaveFocus());
+    expect(row1).toHaveAttribute("aria-selected", "true");
+    await user.keyboard(" ");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+    expect(fake.engine.splices[1].rows).toHaveLength(0);
+  });
+
+  it("keeps a click starting an edit, and a printable key does nothing on the remove cell", async () => {
+    const { user, grid } = await openGrid();
+    await user.click(within(grid).getByLabelText("AESEQ row 2"));
+    expect(cellOf(grid, "AESEQ row 2")).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Escape}{Home}{ArrowLeft}x{F2}");
+    expect(within(grid).getByLabelText("remove row 2").closest("td")).toHaveFocus();
+    expect(fake.engine.splices).toHaveLength(0);
   });
 });

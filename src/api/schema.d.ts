@@ -192,6 +192,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/engine/cdt-directives": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The .cdt scenario directives: the engine's directive set joined with the branch's rule-guide/reference/scenario-directives.md help text */
+        get: operations["cdtDirectives"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/engine/ct": {
         parameters: {
             query?: never;
@@ -651,6 +668,17 @@ export interface components {
             line?: number;
             name?: string;
             text?: string;
+        };
+        DirectiveInfo: {
+            name?: string;
+            sections?: {
+                [key: string]: string;
+            };
+            summary?: string;
+            syntax?: string;
+        };
+        Directives: {
+            directives?: components["schemas"]["DirectiveInfo"][];
         };
         Directory: {
             branch?: string;
@@ -1362,6 +1390,26 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["Discarded"];
+                };
+            };
+        };
+    };
+    cdtDirectives: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["Directives"];
                 };
             };
         };

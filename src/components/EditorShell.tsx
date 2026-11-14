@@ -991,6 +991,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
                   onChange={(content) => dispatch({ type: "edit", path: current.path, content })}
                   onSave={() => void save(current.path)}
                   analysis={analysis}
+                  directives={catalogues.directives}
                 />
               ) : (
                 <CodeEditor

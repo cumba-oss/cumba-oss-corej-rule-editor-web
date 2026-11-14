@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
-import { foldedRanges } from "@codemirror/language";
+import { foldedRanges, syntaxTree } from "@codemirror/language";
+import { currentCompletions, startCompletion } from "@codemirror/autocomplete";
 import { renderWithProviders } from "../test/renderWithProviders";
 import { CodeEditor } from "./CodeEditor";
+import { FAKE_DIRECTIVES } from "../test/fakeEngine";
 
 function viewOf(container: HTMLElement): EditorView {
   const dom = container.querySelector(".cm-editor");
@@ -337,5 +339,56 @@ describe("CodeEditor — the greyed generated fields (phase 3)", () => {
       );
       expect(viewOf(container).state.facet(EditorView.darkTheme)).toBe(false);
     });
+  });
+});
+
+describe("CodeEditor — .cdt scenarios (PLAN-feature-rule-editor-extras RX1)", () => {
+  const CDT = ["#!RuleTest", "#test CDISC-CG0270 expect=violation domain=AE", "#"].join("\n");
+
+  it("highlights the scenario language without a fold gutter", () => {
+    const { container } = renderWithProviders(
+      <CodeEditor label="s.cdt" language="cdt" value={CDT} onChange={vi.fn()} />,
+    );
+    expect(container.querySelector(".cm-foldGutter")).toBeNull();
+    const view = viewOf(container);
+    expect(syntaxTree(view.state).length).toBeGreaterThan(0);
+    // the directive keyword is a styled token of its own
+    const spans = Array.from(container.querySelectorAll(".cm-line span")).map((s) => s.textContent);
+    expect(spans).toContain("#test");
+    expect(spans).toContain("expect=");
+    // a YAML editor keeps its fold gutter
+    const yamlEditor = renderWithProviders(
+      <CodeEditor label="r.yaml" language="yaml" value="a: 1" onChange={vi.fn()} />,
+    );
+    expect(yamlEditor.container.querySelector(".cm-foldGutter")).not.toBeNull();
+  });
+
+  it("reads the directive catalogue through a ref: a catalogue arriving later completes without a rebuild", async () => {
+    const { container, rerender } = renderWithProviders(
+      <CodeEditor label="s.cdt" language="cdt" value={CDT} onChange={vi.fn()} directives={[]} />,
+    );
+    const view = viewOf(container);
+    const end = view.state.doc.length;
+    act(() => view.dispatch({ selection: { anchor: end } }));
+    rerender(
+      <CodeEditor
+        label="s.cdt"
+        language="cdt"
+        value={CDT}
+        onChange={vi.fn()}
+        directives={FAKE_DIRECTIVES}
+      />,
+    );
+    expect(viewOf(container)).toBe(view);
+    act(() => {
+      startCompletion(view);
+    });
+    await waitFor(() =>
+      expect(
+        currentCompletions(view.state)
+          .map((c) => c.label)
+          .sort(),
+      ).toEqual(["#dictionaries", "#runLevel", "#test"]),
+    );
   });
 });

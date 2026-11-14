@@ -52,6 +52,9 @@ export type VariableRefT = Schemas["VariableRef"];
 export type FunctionsT = Schemas["Functions"];
 export type FunctionInfoT = Schemas["FunctionInfo"];
 export type FunctionParameterT = Schemas["FunctionParameter"];
+export type DirectivesT = Schemas["Directives"];
+/** One `.cdt` scenario directive: the engine's name, the rule guide's syntax and help. */
+export type DirectiveInfoT = Schemas["DirectiveInfo"];
 export type CodelistLookupT = Schemas["CodelistLookup"];
 export type CodelistHitT = Schemas["CodelistHit"];
 export type CodelistTermT = Schemas["CodelistTerm"];

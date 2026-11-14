@@ -19,7 +19,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { cdtParse, cdtSplice } from "../api/editor";
-import type { AnalysisT, ColumnT, DatasetT, ParsedT } from "../api/types";
+import type { AnalysisT, ColumnT, DatasetT, DirectiveInfoT, ParsedT } from "../api/types";
 import {
   blockHasComments,
   columnFor,
@@ -36,6 +36,8 @@ interface Props {
   onSave: () => void;
   /** The rule's analysis, for the scope variables an added column may take. */
   analysis: AnalysisT | null;
+  /** The `.cdt` directive catalogue for the Text view's completion and tooltips (none: no help). */
+  directives?: DirectiveInfoT[];
 }
 
 /** A missing sentinel in the parser's field encoding: `.`, `._`, `.A`…`.Z` (unescaped). */
@@ -57,7 +59,7 @@ export function isMissing(cell: string): boolean {
  * is parsed, so focus and the active block survive an edit. The first splice of a block that
  * carries comment lines asks first — a splice drops them (`CdtDocument`, §12).
  */
-export function ScenarioEditor({ tab, onChange, onSave, analysis }: Props) {
+export function ScenarioEditor({ tab, onChange, onSave, analysis, directives }: Props) {
   const [view, setView] = useState<"text" | "grid">("text");
   const [parsed, setParsed] = useState<{ forContent: string; value: ParsedT } | null>(null);
   const [spliceError, setSpliceError] = useState<string | null>(null);
@@ -176,6 +178,8 @@ export function ScenarioEditor({ tab, onChange, onSave, analysis }: Props) {
           value={content}
           onChange={onChange}
           onSave={onSave}
+          language="cdt"
+          directives={directives}
         />
       ) : (
         <GridView
@@ -421,6 +425,40 @@ function GridView({
   );
 }
 
+/** A grid position: `col` 0 is the row-header (remove) cell, 1… the data columns (C8). */
+interface GridPos {
+  row: number;
+  col: number;
+}
+
+/** An edit in progress: the cell and the text typed so far. */
+interface GridEdit extends GridPos {
+  text: string;
+}
+
+/** A printable key starts an edit that replaces the cell (C5); not with a modifier. */
+function isPrintable(e: React.KeyboardEvent): boolean {
+  return e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+}
+
+/**
+ * One dataset block as a grid with the spreadsheet / `JTable` keyboard model of
+ * PLAN-feature-rule-editor-extras RX2 (calls C5, C6, C8). The grid has one active cell; its `<td>`
+ * (`role="gridcell"`) holds the roving `tabIndex`, so Tab into the grid lands on it. In
+ * navigation mode the arrows move it (clamped), Tab / Shift+Tab walk the row and wrap (leaving the
+ * grid past the last / first cell), Home / End go to the row's first data cell / last cell, Enter
+ * or F2 start an edit with the caret at the end, and a printable key starts one that replaces the
+ * content. In edit mode the input has the focus: ← → move the caret, ↑ ↓ / Tab / Enter commit and
+ * move, Escape drops the edit and returns the focus to the cell (review 10). Column 0 is the
+ * row-header cell: reached like any cell, Enter or Space removes the row. A click still focuses
+ * the input and starts an edit.
+ *
+ * While the grid is blocked (a splice in flight or a stale parse) the active cell still moves but
+ * no edit starts and nothing removes a row (C6): the status line already says why, and nothing
+ * typed then can commit. The grid is keyed by block index, so its state — and the focused cell's
+ * DOM element — survives the re-parse after a splice; a cell that went away is clamped and the
+ * focus put back on the clamped cell.
+ */
 function DatasetGrid({
   dataset,
   blocked,
@@ -433,8 +471,51 @@ function DatasetGrid({
   onSplice: (d: DatasetT) => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
+  const [active, setActive] = useState<GridPos>({ row: 0, col: 1 });
+  const [edit, setEdit] = useState<GridEdit | null>(null);
+  const editRef = useRef<GridEdit | null>(null);
+  /** Where the focus goes after the next render: the active cell's `<td>` or its input. */
+  const focusNext = useRef<"cell" | "input" | null>(null);
+  /** Whether the focus was inside this grid (so a clamp after a re-parse may take it back). */
+  const hadFocus = useRef(false);
+  const cellRefs = useRef(new Map<string, HTMLTableCellElement>());
+  const inputRefs = useRef(new Map<string, HTMLInputElement>());
   const columns = dataset.columns ?? [];
   const rows = dataset.rows ?? [];
+  const lastCol = columns.length;
+  const key = (p: GridPos) => `${p.row}:${p.col}`;
+  // the active cell, clamped to the grid as it is now (a row or column may have gone)
+  const at: GridPos = {
+    row: Math.max(0, Math.min(active.row, rows.length - 1)),
+    col: Math.max(0, Math.min(active.col, lastCol)),
+  };
+
+  const setEditing = (e: GridEdit | null) => {
+    editRef.current = e;
+    setEdit(e);
+  };
+
+  useEffect(() => {
+    const target = focusNext.current;
+    if (target === null) {
+      // a re-parse removed the focused cell: the focus fell to the body; give it back
+      if (hadFocus.current && document.activeElement === document.body) {
+        cellRefs.current.get(key(at))?.focus();
+      }
+      return;
+    }
+    focusNext.current = null;
+    if (target === "input") {
+      const input = inputRefs.current.get(key(at));
+      if (input) {
+        input.focus();
+        const end = input.value.length;
+        input.setSelectionRange(end, end);
+      }
+    } else {
+      cellRefs.current.get(key(at))?.focus();
+    }
+  });
 
   const commitCell = (r: number, c: number, text: string) => {
     if (blocked || rows[r]?.[c] === undefined || rows[r][c] === text) return;
@@ -461,6 +542,136 @@ function DatasetGrid({
     });
   };
 
+  /** Make `p` (clamped) the active cell and focus its `<td>` (navigation mode). */
+  const moveTo = (p: GridPos) => {
+    setActive({
+      row: Math.max(0, Math.min(p.row, rows.length - 1)),
+      col: Math.max(0, Math.min(p.col, lastCol)),
+    });
+    focusNext.current = "cell";
+  };
+  /** The cell after / before `p` in reading order, wrapping at row ends; `null` past the grid. */
+  const step = (p: GridPos, by: 1 | -1): GridPos | null => {
+    let { row, col } = p;
+    col += by;
+    if (col > lastCol) {
+      row++;
+      col = 0;
+    } else if (col < 0) {
+      row--;
+      col = lastCol;
+    }
+    return row < 0 || row >= rows.length ? null : { row, col };
+  };
+  /** Start an edit of data cell `p` with `text` (C6: never while the grid is blocked). */
+  const beginEdit = (p: GridPos, text: string) => {
+    if (blocked || p.col < 1) return;
+    setActive(p);
+    setEditing({ ...p, text });
+    focusNext.current = "input";
+  };
+  /** Commit the edit in progress (if any) without moving. */
+  const commitEdit = () => {
+    const e = editRef.current;
+    if (!e) return;
+    setEditing(null);
+    commitCell(e.row, e.col - 1, e.text);
+  };
+
+  const onCellKeyDown = (ev: React.KeyboardEvent<HTMLTableCellElement>, p: GridPos) => {
+    if (ev.target !== ev.currentTarget) return; // the input's own keys (edit mode)
+    const cellText = p.col >= 1 ? (rows[p.row]?.[p.col - 1] ?? "") : "";
+    switch (ev.key) {
+      case "ArrowUp":
+        ev.preventDefault();
+        moveTo({ row: p.row - 1, col: p.col });
+        return;
+      case "ArrowDown":
+        ev.preventDefault();
+        moveTo({ row: p.row + 1, col: p.col });
+        return;
+      case "ArrowLeft":
+        ev.preventDefault();
+        moveTo({ row: p.row, col: p.col - 1 });
+        return;
+      case "ArrowRight":
+        ev.preventDefault();
+        moveTo({ row: p.row, col: p.col + 1 });
+        return;
+      case "Home":
+        ev.preventDefault();
+        moveTo({ row: p.row, col: 1 });
+        return;
+      case "End":
+        ev.preventDefault();
+        moveTo({ row: p.row, col: lastCol });
+        return;
+      case "Tab": {
+        const next = step(p, ev.shiftKey ? -1 : 1);
+        if (next === null) return; // leave the grid the browser's way
+        ev.preventDefault();
+        moveTo(next);
+        return;
+      }
+      case "Enter":
+      case "F2":
+        ev.preventDefault();
+        if (p.col === 0) {
+          if (ev.key === "Enter" && !blocked) removeRow(p.row);
+        } else {
+          beginEdit(p, cellText);
+        }
+        return;
+      default:
+        if (p.col === 0) {
+          if (ev.key === " ") {
+            ev.preventDefault();
+            if (!blocked) removeRow(p.row);
+          }
+          return;
+        }
+        if (isPrintable(ev)) {
+          ev.preventDefault();
+          beginEdit(p, ev.key);
+        }
+    }
+  };
+
+  const onInputKeyDown = (ev: React.KeyboardEvent<HTMLInputElement>, p: GridPos) => {
+    const move = (to: GridPos | null) => {
+      ev.preventDefault();
+      commitEdit();
+      if (to) moveTo(to);
+      else moveTo(p);
+    };
+    switch (ev.key) {
+      case "ArrowUp":
+        move({ row: p.row - 1, col: p.col });
+        return;
+      case "ArrowDown":
+        move({ row: p.row + 1, col: p.col });
+        return;
+      case "Enter":
+        move({ row: p.row + (ev.shiftKey ? -1 : 1), col: p.col });
+        return;
+      case "Tab": {
+        const next = step(p, ev.shiftKey ? -1 : 1);
+        if (next === null) {
+          commitEdit(); // leaving the grid: commit, and let the browser move the focus
+          return;
+        }
+        move(next);
+        return;
+      }
+      case "Escape":
+        ev.preventDefault();
+        setEditing(null);
+        moveTo(p);
+        return;
+      default:
+    }
+  };
+
   return (
     <Stack gap={4} p="xs">
       <Group gap="xs">
@@ -482,11 +693,22 @@ function DatasetGrid({
         </Button>
       </Group>
       <Table
+        role="grid"
         withColumnBorders
         withTableBorder
         verticalSpacing={0}
         fz="xs"
         aria-label={`grid ${dataset.name}`}
+        onFocus={() => {
+          hadFocus.current = true;
+        }}
+        onBlur={(e) => {
+          // leaving the grid (a blur to nowhere from a cell still in the page counts: a click on
+          // the background); a cell removed by a re-parse fires no blur and keeps the flag
+          const to = e.relatedTarget as Node | null;
+          const left = to === null ? e.target.isConnected : !e.currentTarget.contains(to);
+          if (left) hadFocus.current = false;
+        }}
       >
         <Table.Thead>
           <Table.Tr>
@@ -532,31 +754,88 @@ function DatasetGrid({
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
-          {rows.map((row, r) => (
-            <Table.Tr key={r}>
-              <Table.Td>
-                <ActionIcon
-                  size="xs"
-                  variant="subtle"
-                  aria-label={`remove row ${r + 1}`}
-                  disabled={blocked}
-                  onClick={() => removeRow(r)}
+          {rows.map((row, r) => {
+            const header: GridPos = { row: r, col: 0 };
+            const headerActive = at.row === r && at.col === 0;
+            return (
+              <Table.Tr key={r}>
+                <Table.Td
+                  role="gridcell"
+                  aria-selected={headerActive}
+                  tabIndex={headerActive ? 0 : -1}
+                  ref={(el: HTMLTableCellElement | null) => {
+                    if (el) cellRefs.current.set(key(header), el);
+                    else cellRefs.current.delete(key(header));
+                  }}
+                  onKeyDown={(e: React.KeyboardEvent<HTMLTableCellElement>) =>
+                    onCellKeyDown(e, header)
+                  }
+                  onFocus={(e: React.FocusEvent<HTMLTableCellElement>) => {
+                    if (e.target === e.currentTarget) setActive(header);
+                  }}
                 >
-                  ×
-                </ActionIcon>
-              </Table.Td>
-              {row.map((cell, c) => (
-                <Table.Td key={c} p={0}>
-                  <Cell
-                    value={cell}
-                    label={`${columns[c]?.name ?? c} row ${r + 1}`}
-                    blocked={blocked}
-                    onCommit={(t) => commitCell(r, c, t)}
-                  />
+                  <ActionIcon
+                    size="xs"
+                    variant="subtle"
+                    tabIndex={-1}
+                    aria-label={`remove row ${r + 1}`}
+                    disabled={blocked}
+                    onClick={() => removeRow(r)}
+                  >
+                    ×
+                  </ActionIcon>
                 </Table.Td>
-              ))}
-            </Table.Tr>
-          ))}
+                {row.map((cell, c) => {
+                  const p: GridPos = { row: r, col: c + 1 };
+                  const isActive = at.row === r && at.col === c + 1;
+                  const editing = edit !== null && edit.row === r && edit.col === c + 1;
+                  return (
+                    <Table.Td
+                      key={c}
+                      p={0}
+                      role="gridcell"
+                      aria-selected={isActive}
+                      tabIndex={isActive ? 0 : -1}
+                      ref={(el: HTMLTableCellElement | null) => {
+                        if (el) cellRefs.current.set(key(p), el);
+                        else cellRefs.current.delete(key(p));
+                      }}
+                      onKeyDown={(e: React.KeyboardEvent<HTMLTableCellElement>) =>
+                        onCellKeyDown(e, p)
+                      }
+                      onFocus={(e: React.FocusEvent<HTMLTableCellElement>) => {
+                        if (e.target === e.currentTarget) setActive(p);
+                      }}
+                    >
+                      <Cell
+                        shown={editing ? edit.text : cell}
+                        label={`${columns[c]?.name ?? c} row ${r + 1}`}
+                        blocked={blocked}
+                        inputRef={(el) => {
+                          if (el) inputRefs.current.set(key(p), el);
+                          else inputRefs.current.delete(key(p));
+                        }}
+                        onFocus={() => {
+                          setActive(p);
+                          // a click starts an edit, as before; the keyboard's own start is kept
+                          if (!editing && !blocked) setEditing({ ...p, text: cell });
+                        }}
+                        onType={(t) => {
+                          if (blocked) return;
+                          setEditing({ ...p, text: t });
+                        }}
+                        onBlur={() => {
+                          if (editRef.current?.row === r && editRef.current.col === c + 1)
+                            commitEdit();
+                        }}
+                        onKeyDown={(e) => onInputKeyDown(e, p)}
+                      />
+                    </Table.Td>
+                  );
+                })}
+              </Table.Tr>
+            );
+          })}
         </Table.Tbody>
       </Table>
       <AddColumnDialog
@@ -571,68 +850,44 @@ function DatasetGrid({
 }
 
 /**
- * One cell: the raw field text, a missing sentinel shown distinctly (dimmed, marked). An edit
- * starts on focus (or on the first keystroke) and commits on blur / Enter; Escape drops it and
- * leaves the cell, so nothing typed afterwards can commit unseen (review 10). Read-only while
- * the grid is blocked.
+ * One cell's input: the raw field text, a missing sentinel shown distinctly (dimmed, marked).
+ * The edit itself is the grid's ({@link DatasetGrid}); the input is out of the Tab order (the
+ * cell's `<td>` holds it) and read-only while the grid is blocked.
  */
 function Cell({
-  value,
+  shown,
   label,
   blocked,
-  onCommit,
+  inputRef,
+  onFocus,
+  onType,
+  onBlur,
+  onKeyDown,
 }: {
-  value: string;
+  shown: string;
   label: string;
   blocked: boolean;
-  onCommit: (t: string) => void;
+  inputRef: (el: HTMLInputElement | null) => void;
+  onFocus: () => void;
+  onType: (t: string) => void;
+  onBlur: () => void;
+  onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
 }) {
-  const [text, setText] = useState(value);
-  const [editing, setEditing] = useState(false);
-  const edit = useRef<string | null>(null);
-  const begin = (t: string) => {
-    edit.current = t;
-    setText(t);
-    setEditing(true);
-  };
-  const end = () => {
-    edit.current = null;
-    setEditing(false);
-  };
-  const shown = editing ? text : value;
   const missing = isMissing(shown);
   return (
     <TextInput
+      ref={inputRef}
       size="xs"
       variant="unstyled"
+      tabIndex={-1}
       aria-label={label}
       title={missing ? `missing (${shown})` : undefined}
       value={shown}
       readOnly={blocked}
-      onFocus={() => {
-        if (!blocked) begin(value);
-      }}
-      onChange={(e) => {
-        if (blocked) return;
-        const t = e.currentTarget.value;
-        if (edit.current === null) begin(t);
-        else {
-          edit.current = t;
-          setText(t);
-        }
-      }}
-      onBlur={() => {
-        const t = edit.current;
-        end();
-        if (t !== null) onCommit(t);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") {
-          end();
-          e.currentTarget.blur();
-        }
-      }}
+      onFocus={onFocus}
+      onChange={(e) => onType(e.currentTarget.value)}
+      onBlur={onBlur}
+      onKeyDown={onKeyDown}
       styles={{
         input: {
           fontFamily: "var(--mantine-font-family-monospace)",

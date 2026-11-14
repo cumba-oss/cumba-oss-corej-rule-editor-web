@@ -25,6 +25,10 @@ import { ruleTooltips } from "./editor/ruleTooltips";
 import { jsonFolding } from "./editor/jsonFold";
 import { yamlListExtensions } from "./editor/yamlListEditing";
 import { codeTheme } from "../brand/codeTheme";
+import type { DirectiveInfoT } from "../api/types";
+import { cdtLanguage } from "../engine/cdtLanguage";
+import { cdtCompletion } from "./editor/cdtCompletion";
+import { cdtTooltips } from "./editor/cdtTooltips";
 
 /** An inline editor marker (red/orange/blue squiggle) at a character range. */
 export interface EditorMarker {
@@ -43,9 +47,10 @@ interface Props {
   onSave?: () => void;
   /**
    * `yaml`: syntax highlighting + fold gutter + list keymap; `json`: bracket folding (the
-   * read-only report); omit for plain text (`.cdt`).
+   * read-only report); `cdt`: the scenario language (highlighting, and directive completion and
+   * hover help from {@link directives}; no fold gutter); omit for plain text.
    */
-  language?: "yaml" | "json";
+  language?: "yaml" | "json" | "cdt";
   readOnly?: boolean;
   /** Top-level YAML keys to fold once when {@link foldTrigger} changes (e.g. `["Authorities"]`). */
   initialFoldKeys?: string[];
@@ -66,6 +71,11 @@ interface Props {
   derived?: DerivedView;
   /** Select and scroll to a range (a Problems-tab click); `seq` makes a repeat request fire again. */
   reveal?: { from: number; to: number; seq: number };
+  /**
+   * The `.cdt` directive catalogue (`language="cdt"`), read lazily like {@link engine}: a
+   * catalogue that loads later never rebuilds the extension set.
+   */
+  directives?: DirectiveInfoT[];
 }
 
 /** Markers as CodeMirror diagnostics, clamped to the document (one past the end is dropped). */
@@ -91,7 +101,9 @@ function currentDiagnostics(state: EditorView["state"]): CmDiagnostic[] {
  * The CodeMirror 6 editor of PLAN-rule-editor §5.4: YAML highlighting and folding (`yamlFold`),
  * the list-continuation keymap (`yamlListEditing`), a lint gutter fed by {@link EditorMarker}s
  * (the engine's diagnostics through `markersOf`), and — when an {@link EngineContext} is given —
- * schema / catalogue completion, hover tooltips and the greyed generated-field widgets.
+ * schema / catalogue completion, hover tooltips and the greyed generated-field widgets. A `.cdt`
+ * scenario gets its own language and the directive completion and tooltips
+ * (PLAN-feature-rule-editor-extras RX1).
  */
 export function CodeEditor({
   label,
@@ -106,6 +118,7 @@ export function CodeEditor({
   engine,
   derived,
   reveal,
+  directives,
 }: Props) {
   // The COMPUTED scheme: under "auto" useMantineColorScheme() answers "auto", never "dark"; the
   // initial value is read synchronously so the editor never renders light first and flips.
@@ -120,6 +133,7 @@ export function CodeEditor({
   const markersRef = useRef<EditorMarker[] | null>([]);
   const onSaveRef = useRef<(() => void) | undefined>(undefined);
   const engineRef = useRef<EngineContext>(EMPTY_CONTEXT);
+  const directivesRef = useRef<DirectiveInfoT[]>([]);
   useEffect(() => {
     markersRef.current = markers === undefined ? [] : markers;
   }, [markers]);
@@ -129,6 +143,9 @@ export function CodeEditor({
   useEffect(() => {
     engineRef.current = engine ?? EMPTY_CONTEXT;
   }, [engine]);
+  useEffect(() => {
+    directivesRef.current = directives ?? [];
+  }, [directives]);
 
   /* eslint-disable react-hooks/refs -- the two refs below are read inside CodeMirror callbacks
      (the lint pass, the key press), which run after render; the rule cannot see that. */
@@ -165,6 +182,14 @@ export function CodeEditor({
     ],
     [],
   );
+  const cdtExtensions = useMemo(
+    () => [
+      cdtLanguage,
+      cdtCompletion(() => directivesRef.current),
+      cdtTooltips(() => directivesRef.current),
+    ],
+    [],
+  );
   /* eslint-enable react-hooks/refs */
 
   // Stable extension set so react-codemirror does not reconfigure on every keystroke / re-render.
@@ -182,8 +207,10 @@ export function CodeEditor({
           ]
         : language === "json"
           ? [EditorView.lineWrapping, lintSource, lintGutter(), saveKeymap, jsonFolding()]
-          : [EditorView.lineWrapping, lintSource, lintGutter(), saveKeymap],
-    [language, lintSource, saveKeymap, withEngine, engineExtensions],
+          : language === "cdt"
+            ? [...cdtExtensions, EditorView.lineWrapping, lintSource, lintGutter(), saveKeymap]
+            : [EditorView.lineWrapping, lintSource, lintGutter(), saveKeymap],
+    [language, lintSource, saveKeymap, withEngine, engineExtensions, cdtExtensions],
   );
 
   // The view is created by react-codemirror's own effect and reaches the ref one render later, so
@@ -283,7 +310,8 @@ export function CodeEditor({
         extensions={extensions}
         basicSetup={{
           lineNumbers: true,
-          foldGutter: language !== undefined,
+          // a .cdt has nothing to fold: an empty gutter would only take room
+          foldGutter: language === "yaml" || language === "json",
           highlightActiveLine: true,
           highlightActiveLineGutter: false,
           // Completion arrives with the authoring API (phase 3); off until then.

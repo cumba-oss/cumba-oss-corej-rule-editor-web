@@ -10,6 +10,7 @@ import type {
   DirectoryT,
   ExplorerTreeT,
   FileContentT,
+  DirectivesT,
   FunctionsT,
   ParsedT,
   PushedT,
@@ -174,6 +175,11 @@ export function analyse(
 
 export function functions(): Promise<ApiResult<FunctionsT>> {
   return call(api.GET("/api/engine/functions"));
+}
+
+/** The `.cdt` scenario directives: the engine's names joined with the branch's directive reference. */
+export function cdtDirectives(): Promise<ApiResult<DirectivesT>> {
+  return call(api.GET("/api/engine/cdt-directives"));
 }
 
 /** The branch's `rule-check.schema.json`; `404 NO_SCHEMA` when the branch carries none. */
