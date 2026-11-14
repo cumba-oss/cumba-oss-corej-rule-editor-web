@@ -208,8 +208,9 @@ token). Every other deployment leaves `API_BASE_URL` empty, the default.
 - `API_UPSTREAM_URL=https://editor-api.example.com` — **required** with `API_BASE_URL`: `/api` on
   the SPA's origin keeps working as a fallback through nginx (_The upstream_ above, CA file
   included), and the image default `http://rule-editor-rest:8081` names a compose service a split
-  deployment has not got — nginx would not start. The script refuses anything but `https://`
-  here.
+  deployment has not got — nginx would not start. The script refuses that default, and anything
+  but `https://` — plain `http://` only beside a plain-http `localhost` / `127.0.0.1`
+  `API_BASE_URL`, the local split test (e.g. `http://host.docker.internal:<port>`).
 
 The rest app, behind its own TLS proxy:
 

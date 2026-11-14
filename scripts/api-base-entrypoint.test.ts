@@ -158,24 +158,67 @@ describe("docker/20-cumba-api-base.envsh", () => {
     }
   });
 
-  it.skipIf(!HAS_SH)("refuses, with API_BASE_URL set, an upstream that is not https (SO3)", () => {
-    for (const upstream of [
-      undefined,
-      "",
-      "http://rule-editor-rest:8081",
-      "http://editor-api.example.com",
-    ]) {
-      const r = source({
-        API_BASE_URL: API,
-        API_UPSTREAM_URL: upstream,
-        NGINX_ENVSUBST_FILTER: FILTER,
-      });
-      expect(r.rc, String(upstream)).toBe(1);
-      expect(r.err).toContain("must be https://<the API host>[:port]");
-      expect(r.err).toContain("the image default http://rule-editor-rest:8081");
-      expect(configJs()).toBeUndefined();
-    }
-  });
+  it.skipIf(!HAS_SH)(
+    "refuses, with an https API_BASE_URL, an upstream that is not https or is the image default (SO3)",
+    () => {
+      for (const [upstream, message] of [
+        [undefined, "must be https://<the API host>[:port]"],
+        ["", "must be https://<the API host>[:port]"],
+        ["ftp://editor-api.example.com", "must be https://<the API host>[:port]"],
+        ["http://rule-editor-rest:8081", "not the image default http://rule-editor-rest:8081"],
+        ["http://rule-editor-rest:8081/", "not the image default http://rule-editor-rest:8081"],
+        ["http://editor-api.example.com", "API_BASE_URL is https, so API_UPSTREAM_URL"],
+      ] as [string | undefined, string][]) {
+        const r = source({
+          API_BASE_URL: API,
+          API_UPSTREAM_URL: upstream,
+          NGINX_ENVSUBST_FILTER: FILTER,
+        });
+        expect(r.rc, String(upstream)).toBe(1);
+        expect(r.err, String(upstream)).toContain(message);
+        expect(r.err, String(upstream)).toContain("the image default http://rule-editor-rest:8081");
+        expect(configJs()).toBeUndefined();
+      }
+    },
+  );
+
+  // RV-O13-M-A L3: SO2 allows a plain-http API_BASE_URL for localhost / 127.0.0.1 (a local split
+  // test); SO3 used to demand an https upstream beside it all the same, which made that shape
+  // unusable. Beside a plain-http localhost API_BASE_URL a plain-http upstream starts; the image
+  // default and a non-http(s) value are still refused.
+  it.skipIf(!HAS_SH)(
+    "accepts, beside an http://localhost API_BASE_URL, a plain-http upstream that is not the image default (SO3)",
+    () => {
+      for (const [base, upstream] of [
+        ["http://localhost:8081", "http://host.docker.internal:8081"],
+        ["http://127.0.0.1:8081", "http://192.168.1.20:8081"],
+        ["http://localhost:8081", "https://editor-api.example.com"],
+      ]) {
+        const r = source({
+          API_BASE_URL: base,
+          API_UPSTREAM_URL: upstream,
+          NGINX_ENVSUBST_FILTER: FILTER,
+        });
+        expect(r, `${base} + ${upstream}`).toMatchObject({ rc: 0, err: "" });
+        expect(configJs(), upstream).toBe(base);
+      }
+      for (const [upstream, message] of [
+        ["http://rule-editor-rest:8081", "not the image default http://rule-editor-rest:8081"],
+        ["", "must be https://<the API host>[:port] (plain http only beside an http://localhost"],
+        ["ftp://localhost:8081", "must be https://<the API host>[:port]"],
+      ]) {
+        fs.rmSync(path.join(html, "config.js"), { force: true }); // written by the accepted cases
+        const r = source({
+          API_BASE_URL: "http://localhost:8081",
+          API_UPSTREAM_URL: upstream,
+          NGINX_ENVSUBST_FILTER: FILTER,
+        });
+        expect(r.rc, upstream).toBe(1);
+        expect(r.err, upstream).toContain(message);
+        expect(configJs(), upstream).toBeUndefined();
+      }
+    },
+  );
 
   it.skipIf(!HAS_SH)(
     "appends API_BASE_URL to the envsubst filter once, never to an empty one",

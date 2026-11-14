@@ -15,10 +15,10 @@
 #   - the normalised API_BASE_URL, EXPORTED, which docker/nginx.conf renders into the CSP's
 #     connect-src, and "|API_BASE_URL" appended to NGINX_ENVSUBST_FILTER so the render
 #     substitutes it (the Dockerfiles' filter stays the four web repos' shared one).
-# With API_BASE_URL set, API_UPSTREAM_URL must be https://<the API host>: the /api proxy of this
-# container stays a working fallback, and the image default (http://rule-editor-rest:8081, a
-# compose service that a split deployment has not got) would stop nginx at start ("host not
-# found in upstream").
+# With API_BASE_URL set, API_UPSTREAM_URL must be https://<the API host> (plain http only beside a
+# plain-http localhost API_BASE_URL): the /api proxy of this container stays a working fallback,
+# and the image default (http://rule-editor-rest:8081, a compose service that a split deployment has
+# not got) would stop nginx at start ("host not found in upstream").
 #
 # ⚠ SOURCED, not executed - the reason for the .envsh suffix: the official image's
 # /docker-entrypoint.sh sources /docker-entrypoint.d/*.envsh and executes *.sh, in `sort -V`
@@ -83,10 +83,19 @@ if [ -n "$cumba_api_base" ]; then
             *) cumba_api_fail "API_BASE_URL=\"${API_BASE_URL-}\" is plain http: the session cookie is Secure, so only https://host[:port] works (http:// for localhost / 127.0.0.1 only)" ;;
         esac
     fi
-    # SO3: the /api proxy stays, so it must reach the API's host - never the image default
+    # SO3: the /api proxy stays, so it must reach the API's host - never the image default.
+    # https:// - or plain http:// beside a plain-http API_BASE_URL, which SO2 allows only for
+    # localhost / 127.0.0.1 (a local split test; RV-O13-M-A L3). 20-cumba-upstream.sh checks the
+    # rest of its shape.
     case "${API_UPSTREAM_URL-}" in
-        https://*) ;;
-        *) cumba_api_fail "API_BASE_URL is set, so API_UPSTREAM_URL=\"${API_UPSTREAM_URL-}\" must be https://<the API host>[:port]: the /api proxy stays a fallback, and the image default http://rule-editor-rest:8081 names a compose service a split deployment has not got (nginx would not start)" ;;
+        http://rule-editor-rest:8081 | http://rule-editor-rest:8081/)
+            cumba_api_fail "API_BASE_URL is set, so API_UPSTREAM_URL must name the API's host, not the image default http://rule-editor-rest:8081: it names a compose service a split deployment has not got (nginx would not start), and the /api proxy stays a fallback" ;;
+        https://?*) ;;
+        http://?*)
+            if [ "$cumba_api_scheme" != http ]; then
+                cumba_api_fail "API_BASE_URL is https, so API_UPSTREAM_URL=\"${API_UPSTREAM_URL-}\" must be https://<the API host>[:port] (plain http only beside an http://localhost API_BASE_URL): the /api proxy stays a fallback, and the image default http://rule-editor-rest:8081 names a compose service a split deployment has not got"
+            fi ;;
+        *) cumba_api_fail "API_BASE_URL is set, so API_UPSTREAM_URL=\"${API_UPSTREAM_URL-}\" must be https://<the API host>[:port] (plain http only beside an http://localhost API_BASE_URL): the /api proxy stays a fallback, and the image default http://rule-editor-rest:8081 names a compose service a split deployment has not got (nginx would not start)" ;;
     esac
 fi
 
