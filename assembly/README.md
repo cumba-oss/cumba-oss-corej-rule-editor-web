@@ -1,7 +1,7 @@
 # cumba-oss-corej-rule-editor-web — release archive
 
 This archive is the **built** coreJ rule editor SPA: static files only, no server. Its root is
-the site root.
+the site root (`index.html`, `assets/`, `THIRD-PARTY-NOTICES.txt` and this README).
 
 ## Serving it
 
@@ -23,6 +23,16 @@ handling — PLAN-rule-editor §4.2). Two supported shapes:
 
 ⛔ A cross-site deployment (SPA on one site, API on another) is **not supported**: the session
 cookie is `SameSite=Lax` and the CSRF token is session-bound.
+
+## Third-party notices
+
+The minified bundle in `assets/` carries the code of the npm packages the SPA is built from
+(React, Mantine, CodeMirror, yaml, openapi-fetch and their dependencies, and the runtime code of
+the vite / rolldown build). **`THIRD-PARTY-NOTICES.txt`**, beside `index.html`, lists each with
+its version, its declared licence and the full text of the licence files it ships, written at the
+build from the release's `package-lock.json`. Keep it with the files when you serve or copy them:
+it is a static file like the rest of the site root, so the bundled rest jar and the nginx image
+publish it too.
 
 ## Verifying the download
 
