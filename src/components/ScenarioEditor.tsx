@@ -76,6 +76,12 @@ export function ScenarioEditor({ tab, onChange, onSave, analysis, directives }: 
     contentRef.current = content;
   }, [content]);
   const splicingRef = useRef(false);
+  /**
+   * The last grid splice, for the grid's one-step undo / redo (RV-P22 M1): the text before and
+   * after it; `undone` once Ctrl/Meta+Z wrote `before` back. The Text view's CodeMirror is
+   * unmounted in the Grid view, so this is the grid's only way back short of discarding.
+   */
+  const lastSplice = useRef<{ before: string; after: string; undone: boolean } | null>(null);
   /** Blocks (by index) whose comment loss the user accepted, in this tab. */
   const commentsAccepted = useRef(new Set<number>());
   const fresh = parsed !== null && parsed.forContent === content;
@@ -139,6 +145,7 @@ export function ScenarioEditor({ tab, onChange, onSave, analysis, directives }: 
       setSpliceError(null);
       const next = r.data.content;
       if (next !== undefined && next !== base) {
+        lastSplice.current = { before: base, after: next, undone: false };
         contentRef.current = next;
         onChange(next);
       }
@@ -146,6 +153,27 @@ export function ScenarioEditor({ tab, onChange, onSave, analysis, directives }: 
       splicingRef.current = false;
       setSplicing(false);
     }
+  }
+
+  /**
+   * Undo (or redo) the last grid splice — one step, and only while the text is still the one that
+   * step left (RV-P22 M1): a write from elsewhere since is not silently reverted. Never while a
+   * splice is in flight (C6; the grid also refuses while its parse is stale).
+   */
+  function undoGridSplice(redo: boolean): void {
+    const u = lastSplice.current;
+    if (splicingRef.current || u === null || u.undone !== redo) return;
+    const [from, to] = redo ? [u.before, u.after] : [u.after, u.before];
+    if (contentRef.current !== from) {
+      setSpliceError(
+        `nothing to ${redo ? "redo" : "undo"} — the text changed after the last grid edit`,
+      );
+      return;
+    }
+    u.undone = !redo;
+    setSpliceError(null);
+    contentRef.current = to;
+    onChange(to);
   }
 
   return (
@@ -190,6 +218,7 @@ export function ScenarioEditor({ tab, onChange, onSave, analysis, directives }: 
           analysis={analysis}
           onSplice={(d, i) => (parsed ? splice(d, parsed.forContent, i) : Promise.resolve())}
           onRefused={setSpliceError}
+          onUndo={undoGridSplice}
         />
       )}
       <Modal
@@ -363,6 +392,7 @@ function GridView({
   analysis,
   onSplice,
   onRefused,
+  onUndo,
 }: {
   parsed: ParsedT | null;
   /** A splice is in flight or the parse is of older text: shown, dimmed, read-only. */
@@ -371,6 +401,8 @@ function GridView({
   onSplice: (d: DatasetT, index: number) => Promise<void>;
   /** A grid refusal for the `Not written:` line; `null` clears it (KL-C11). */
   onRefused: (message: string | null) => void;
+  /** Ctrl/Meta+Z (redo: Ctrl/Meta+Y, Shift+Ctrl/Meta+Z) in navigation mode (RV-P22 M1). */
+  onUndo: (redo: boolean) => void;
 }) {
   // sub-tabs by POSITION: a scenario may hold two blocks of one name
   const [active, setActive] = useState<string | null>(null);
@@ -426,6 +458,7 @@ function GridView({
               analysis={analysis}
               onSplice={(next) => onSplice(next, i)}
               onRefused={onRefused}
+              onUndo={onUndo}
             />
           </ScrollArea>
         </Tabs.Panel>
@@ -455,6 +488,15 @@ function isPrintable(e: React.KeyboardEvent): boolean {
 }
 
 /**
+ * The Latin letter of a Ctrl / Meta shortcut: the key itself, or — on a non-Latin layout, whose
+ * key is localised (Cyrillic, Greek) — the physical key's code (RV-P22 L3).
+ */
+function shortcutLetter(e: React.KeyboardEvent): string {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase();
+  return /^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : "";
+}
+
+/**
  * A keystroke that belongs to an IME composition (PLAN-rule-editor-keyboard-ledger KL-C5): the
  * event's own flag, or Chromium / Firefox's `Process` key / `keyCode` 229 — which Safari also sends
  * for the Enter that ends a composition, after `compositionend`. Such a key is the IME's: it never
@@ -475,7 +517,11 @@ function isComposing(e: React.KeyboardEvent): boolean {
  * editable target, and the owner's probe of a focused `<td>` was not in); the mode comes from the
  * edit state, never from the focused element (`data-editing` on the gridcell). In navigation mode
  * the input's whole value is selected; focusing it starts no edit and leaving it commits nothing,
- * and its own cut / undo / redo (Ctrl/Meta+X / Z / Y) are prevented — they would rewrite the value.
+ * and its own editing commands never rewrite the value (keyboard, menu or `beforeinput`: undo,
+ * redo, delete, cut — they would start an edit no key asked for; RV-P22 L3). Ctrl/Meta+Z there
+ * undoes the editor's last grid splice, Ctrl/Meta+Y or Shift+Ctrl/Meta+Z redoes it — one step,
+ * only while the text is still what that splice left (RV-P22 M1). Shortcut letters fall back to
+ * the physical key on a non-Latin layout.
  * The arrows move the active cell (clamped), Tab / Shift+Tab walk the data cells and wrap at the
  * row ends (skipping column 0, which ← still reaches; leaving the grid past the last / first data
  * cell), Home / End go to the row's first data cell / last cell (with Ctrl or Meta: the grid's
@@ -500,7 +546,8 @@ function isComposing(e: React.KeyboardEvent): boolean {
  * Copy and paste speak spreadsheet TSV (`../engine/tsv`, KL-C6 / KL-C7 / KL-C10). Ctrl/Meta+C in
  * navigation mode copies the range (else the active cell; column 0: the row's data cells) from
  * the keydown — the async clipboard API in a secure context, else a hidden textarea and
- * `execCommand("copy")` — and the browser's own copy event gets the same text. A paste of one cell
+ * `execCommand("copy")`, a refusal reported — and the browser's own copy event gets the same text;
+ * Ctrl/Meta+X and the browser's cut copy it and then clear it in one splice. A paste of one cell
  * starts an edit with its parsed value; a block is written from the range's top-left (else the
  * active cell) in one splice, rows past the end appended, or refused as a whole on the editor's
  * `Not written:` line (`onRefused`, KL-C11): wider than the columns from the anchor, ragged, or a
@@ -521,6 +568,7 @@ function DatasetGrid({
   analysis,
   onSplice,
   onRefused,
+  onUndo,
 }: {
   dataset: DatasetT;
   blocked: boolean;
@@ -531,6 +579,8 @@ function DatasetGrid({
    * it when the next paste or clear is accepted, before its splice starts.
    */
   onRefused: (message: string | null) => void;
+  /** Undo / redo the editor's last grid splice (RV-P22 M1). */
+  onUndo: (redo: boolean) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [active, setActive] = useState<GridPos>({ row: 0, col: 1 });
@@ -724,7 +774,8 @@ function DatasetGrid({
     const cellText = p.col >= 1 ? (rows[p.row]?.[p.col - 1] ?? "") : "";
     const shift = ev.shiftKey;
     const mod = (ev.ctrlKey || ev.metaKey) && !ev.altKey;
-    if (mod && (ev.key === "a" || ev.key === "A")) {
+    const letter = mod ? shortcutLetter(ev) : "";
+    if (letter === "a") {
       // Ctrl / Meta+A: every data cell (KL-C9)
       ev.preventDefault();
       if (rows.length > 0 && lastCol >= 1) {
@@ -734,17 +785,19 @@ function DatasetGrid({
       }
       return;
     }
-    if (mod && /^[xyz]$/i.test(ev.key)) {
-      // the focused input's own cut / undo / redo would rewrite its value and so start an edit no
-      // key asked for: navigation mode changes data only by its own keys (as with the <td> focus)
+    if (letter === "z" || letter === "y") {
+      // the grid's one-step undo / redo of its last splice (RV-P22 M1) — never the focused
+      // input's own, which would rewrite its value and start an edit no key asked for
       ev.preventDefault();
+      if (!blocked) onUndo(letter === "y" || shift);
       return;
     }
-    if (mod && (ev.key === "c" || ev.key === "C")) {
+    if (letter === "c" || letter === "x") {
       // Ctrl / Meta+C: the selection as TSV, from the keydown (KL-C6: deterministic in every
-      // browser, where a copy event at the focused cell is not)
+      // browser, where a copy event at the focused cell is not); X also clears it (RV-P22 L3)
       ev.preventDefault();
-      copyText(selectionTsv());
+      if (letter === "c") copyText(selectionTsv());
+      else if (!blocked) copyText(selectionTsv(), clearSelection);
       return;
     }
     switch (ev.key) {
@@ -823,34 +876,45 @@ function DatasetGrid({
     return writeTsv(rows.slice(sel.r0, sel.r1 + 1).map((row) => row.slice(sel.c0 - 1, sel.c1)));
   };
 
+  /** Clear the selection (column 0 active: the row's data cells) — the second half of a cut. */
+  const clearSelection = () => {
+    if (sel !== null) clearCells(sel.r0, sel.r1, sel.c0, sel.c1);
+    else if (rows.length > 0) clearCells(at.row, at.row, 1, lastCol);
+  };
+
   /**
-   * Put `text` on the clipboard from inside the key handler: the async clipboard API where the
-   * page is a secure context (a write under user activation needs no permission), else a hidden,
-   * selected textarea and `execCommand("copy")` — after which the focus goes back to the active
-   * cell, which the textarea took (CL-RK-10).
+   * Put `text` on the clipboard from inside the key handler, then run `copied` (a cut's clear):
+   * the async clipboard API where the page is a secure context (a write under user activation
+   * needs no permission), else a hidden, selected textarea and `execCommand("copy")`, after which
+   * the focus goes back to the active cell, which the textarea took (CL-RK-10). A refused copy is
+   * reported on the `Not written:` line and runs nothing — never a late `execCommand` outside the
+   * user activation, nor a focus grab (RV-P22 L6).
    */
-  const copyText = (text: string) => {
-    const byCommand = () => {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      try {
-        document.execCommand("copy"); // the only synchronous copy where the async API is absent
-      } finally {
-        ta.remove();
-        focusCell(at, "cell");
-      }
-    };
+  const copyText = (text: string, copied?: () => void) => {
+    const refused = () => onRefused("could not copy — the browser refused the clipboard");
     if (window.isSecureContext && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(byCommand);
-    } else {
-      byCommand();
+      navigator.clipboard.writeText(text).then(copied, refused);
+      return;
     }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    let ok: boolean;
+    try {
+      ok = document.execCommand("copy"); // the only synchronous copy where the async API is absent
+    } catch {
+      ok = false;
+    }
+    const back = document.activeElement === ta;
+    ta.remove();
+    if (back) focusCell(at, "cell");
+    if (ok) copied?.();
+    else refused();
   };
 
   /** The browser's own copy (its Edit menu) in navigation mode: the same TSV (KL-C6). */
@@ -860,10 +924,22 @@ function DatasetGrid({
   };
 
   /**
+   * The browser's own cut (Edit / context menu) in navigation mode: the TSV, then the selection
+   * cleared in one splice — never the input's cut, which would leave "" and start an edit
+   * (RV-P22 L3). While blocked nothing is cut (C6).
+   */
+  const onCellCut = (ev: React.ClipboardEvent<HTMLElement>) => {
+    ev.preventDefault();
+    if (blocked) return;
+    ev.clipboardData.setData("text/plain", selectionTsv());
+    clearSelection();
+  };
+
+  /**
    * A paste in navigation mode (KL-C7, KL-C10): a block of several cells is written from the
    * range's top-left (else the active data cell; column 0: column 1) in ONE splice, or refused as
-   * a whole through `onRefused` — never partially. One cell starts an edit with its parsed value;
-   * text that is not a block (an unterminated quote) starts one with its first line, as before.
+   * a whole through `onRefused` — never partially. One cell starts an edit with its parsed value
+   * (a quote without its closing quote is literal text, RV-P22 L2).
    */
   const onCellPaste = (ev: React.ClipboardEvent<HTMLElement>, p: GridPos) => {
     ev.preventDefault();
@@ -872,11 +948,6 @@ function DatasetGrid({
     const from: GridPos =
       sel !== null ? { row: sel.r0, col: sel.c0 } : { row: p.row, col: Math.max(1, p.col) };
     const block = parseTsv(raw);
-    if (block === null) {
-      onRefused(null);
-      beginEdit(from, raw.replace(/\r?\n[\s\S]*$/, ""));
-      return;
-    }
     const widths = block.map((row) => row.length);
     if (widths.some((w) => w !== widths[0])) {
       onRefused(`the pasted rows have ${widths.join(", ")} cells — paste a rectangular block`);
@@ -1081,6 +1152,7 @@ function DatasetGrid({
                     }
                     onPaste={(e: React.ClipboardEvent<HTMLButtonElement>) => onCellPaste(e, header)}
                     onCopy={onCellCopy}
+                    onCut={onCellCut}
                     onFocus={() => setActive(header)}
                   >
                     ×
@@ -1131,12 +1203,14 @@ function DatasetGrid({
                           // an IME starts an edit here; the input's value is NOT written mid-
                           // composition (that aborts the IME) — the text arrives through onType
                           if (!isEditing(p) && !blocked) {
+                            setAnchor(null); // an edit collapses the range (KL-C9, RV-P22 L4)
                             setActive(p);
                             setEditing({ ...p, text: cell });
                           }
                         }}
                         onType={(t) => {
                           if (blocked) return;
+                          if (!isEditing(p)) setAnchor(null); // an edit starts (RV-P22 L4)
                           setActive(p);
                           setEditing({ ...p, text: t });
                         }}
@@ -1152,6 +1226,10 @@ function DatasetGrid({
                         onCopy={(e) => {
                           if (!isEditing(p)) onCellCopy(e); // edit mode: the input's own
                         }}
+                        onCut={(e) => {
+                          if (!isEditing(p)) onCellCut(e); // edit mode: the input's own
+                        }}
+                        isNavigating={() => !isEditing(p)}
                       />
                     </Table.Td>
                   );
@@ -1199,6 +1277,8 @@ function Cell({
   onKeyDown,
   onPaste,
   onCopy,
+  onCut,
+  isNavigating,
 }: {
   shown: string;
   label: string;
@@ -1220,6 +1300,9 @@ function Cell({
   onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
   onPaste: (e: React.ClipboardEvent<HTMLInputElement>) => void;
   onCopy: (e: React.ClipboardEvent<HTMLInputElement>) => void;
+  onCut: (e: React.ClipboardEvent<HTMLInputElement>) => void;
+  /** The cell is not editing, read when an event arrives (the edit state, not a render's copy). */
+  isNavigating: () => boolean;
 }) {
   const missing = isMissing(shown);
   const own = useRef<HTMLInputElement | null>(null);
@@ -1232,6 +1315,23 @@ function Cell({
     if (missing) el.setAttribute("aria-describedby", missingId);
     else el.removeAttribute("aria-describedby");
   }, [missing, missingId]);
+  // navigation mode: the browser's own undo / redo / delete (context menu, macOS Ctrl+H / Ctrl+D,
+  // …) never rewrite the value — they would start an edit no key asked for (RV-P22 L3). A native
+  // listener: React's onBeforeInput is a polyfill that does not see these input types.
+  const navigatingNow = useRef(isNavigating);
+  useLayoutEffect(() => {
+    navigatingNow.current = isNavigating;
+  });
+  useEffect(() => {
+    const el = own.current;
+    if (!el) return undefined;
+    const guard = (e: InputEvent) => {
+      if (e.isComposing || e.inputType === "deleteCompositionText") return;
+      if (/^(history|delete)/.test(e.inputType) && navigatingNow.current()) e.preventDefault();
+    };
+    el.addEventListener("beforeinput", guard);
+    return () => el.removeEventListener("beforeinput", guard);
+  }, []);
   // navigation mode keeps the whole value selected, also when a splice rewrote it under the focus
   // (writing an input's value collapses its selection to the end)
   useLayoutEffect(() => {
@@ -1266,6 +1366,7 @@ function Cell({
       onKeyDown={onKeyDown}
       onPaste={onPaste}
       onCopy={onCopy}
+      onCut={onCut}
       styles={{
         input: {
           fontFamily: "var(--mantine-font-family-monospace)",

@@ -184,6 +184,7 @@ describe("ScenarioEditor — grid", () => {
     expect(within(grid).getByLabelText("AETERM row 1")).not.toHaveAttribute("title");
 
     const cell = within(grid).getByLabelText("AETERM row 1");
+    await user.click(cell); // a click starts the edit (C5); clearing is an edit-mode command
     await user.clear(cell);
     await user.type(cell, "NAUSEA{Enter}");
     await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
@@ -251,6 +252,7 @@ describe("ScenarioEditor — grid", () => {
     await user.click(screen.getByRole("radio", { name: "Grid" }));
     const grid = await screen.findByRole("grid", { name: "grid AE" });
     const cell = within(grid).getByLabelText("AETERM row 1");
+    await user.click(cell); // a click starts the edit (C5); clearing is an edit-mode command
     await user.clear(cell);
     await user.type(cell, "a|b{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -285,6 +287,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     const held = gate();
     fake.engine.holdSplice = held.promise;
     const cell = within(grid).getByLabelText("AETERM row 1");
+    await user.click(cell); // a click starts the edit (C5); clearing is an edit-mode command
     await user.clear(cell);
     await user.type(cell, "NAUSEA{Enter}");
     await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
@@ -314,6 +317,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     await user.click(screen.getByRole("radio", { name: "Grid" }));
     const grid = await screen.findByRole("grid", { name: "grid AE" });
     const cell = within(grid).getByLabelText("AETERM row 1");
+    await user.click(cell); // a click starts the edit (C5); clearing is an edit-mode command
     await user.clear(cell);
     await user.type(cell, "NAUSEA");
     await user.tab(); // commits AETERM, moves to AESEQ
@@ -381,6 +385,7 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
       .getAllByRole("tabpanel")
       .find((p) => within(p).queryByDisplayValue("second"))!;
     const cell = within(panel).getByLabelText("A row 1");
+    await user.click(cell); // a click starts the edit (C5); clearing is an edit-mode command
     await user.clear(cell);
     await user.type(cell, "SECOND{Enter}");
     await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
@@ -903,36 +908,73 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: design B, the inp
     expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "頭痛", "1"]);
   });
 
-  it("6D: in navigation mode the input's own cut / undo / redo are prevented: they would start an edit", async () => {
+  it("6D: in navigation mode the input's own editing commands never change its value (RV-P22 L3)", async () => {
     const { grid } = await openGrid();
     act(() => cellOf(grid, "AETERM row 1").focus());
+    const input = inputOf(grid, "AETERM row 1");
+    // keyboard undo / redo are the grid's (nothing to undo yet), also on a non-Latin layout
     for (const init of [
-      { key: "x", ctrlKey: true },
-      { key: "z", ctrlKey: true },
-      { key: "y", ctrlKey: true },
-      { key: "Z", metaKey: true, shiftKey: true },
+      { key: "z", code: "KeyZ", ctrlKey: true },
+      { key: "y", code: "KeyY", ctrlKey: true },
+      { key: "Z", code: "KeyZ", metaKey: true, shiftKey: true },
+      { key: "я", code: "KeyZ", ctrlKey: true },
     ]) {
       const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
       act(() => {
-        inputOf(grid, "AETERM row 1").dispatchEvent(ev);
+        input.dispatchEvent(ev);
+      });
+      expect(ev.defaultPrevented).toBe(true);
+    }
+    // the browser's own undo / delete (context menu, macOS Ctrl+H / Ctrl+D) arrive as beforeinput
+    for (const inputType of [
+      "historyUndo",
+      "historyRedo",
+      "deleteContentBackward",
+      "deleteByCut",
+    ]) {
+      const ev = new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true });
+      act(() => {
+        input.dispatchEvent(ev);
       });
       expect(ev.defaultPrevented).toBe(true);
     }
     expectNav(grid, "AETERM row 1");
-    expect(inputOf(grid, "AETERM row 1")).toHaveValue("HEADACHE");
+    expect(input).toHaveValue("HEADACHE");
     // in edit mode they stay the input's
-    fireEvent.keyDown(inputOf(grid, "AETERM row 1"), { key: "F2" });
+    fireEvent.keyDown(input, { key: "F2" });
     const undo = new KeyboardEvent("keydown", {
       key: "z",
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
     });
+    const del = new InputEvent("beforeinput", {
+      inputType: "deleteContentBackward",
+      bubbles: true,
+      cancelable: true,
+    });
     act(() => {
-      inputOf(grid, "AETERM row 1").dispatchEvent(undo);
+      input.dispatchEvent(undo);
+      input.dispatchEvent(del);
     });
     expect(undo.defaultPrevented).toBe(false);
+    expect(del.defaultPrevented).toBe(false);
     expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("6E: an IME edit or an input event collapses the range (RV-P22 L4)", async () => {
+    const { user, grid } = await openGrid(THREE);
+    act(() => cellOf(grid, "USUBJID row 1").focus());
+    await user.keyboard("{Shift>}{ArrowRight}{ArrowDown}{/Shift}");
+    expect(selected(grid)).toHaveLength(4);
+    fireEvent.compositionStart(inputOf(grid, "AETERM row 2"), { data: "" });
+    expectEditing(grid, "AETERM row 2");
+    expect(selected(grid)).toEqual(["AETERM row 2"]);
+    await user.keyboard("{Escape}{Shift>}{ArrowUp}{/Shift}");
+    expect(selected(grid)).toHaveLength(2);
+    fireEvent.change(inputOf(grid, "AETERM row 1"), { target: { value: "DROPPED" } });
+    expect(selected(grid)).toEqual(["AETERM row 1"]);
+    expect(inputOf(grid, "AETERM row 1")).toHaveValue("DROPPED");
   });
 
   it("6C: focusing an input starts no edit; a plain click starts one with the cell's text", async () => {
@@ -1157,11 +1199,11 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste 
         input.dispatchEvent(copy);
       });
       expect(copy.defaultPrevented).toBe(true);
-      expect(clip.written).toEqual(['a\t"b""c"\r\n"x\ty"\t.A']);
+      expect(clip.written).toEqual(['a\t"b""c"\r\n"x\ty"\t.A\r\n']);
       await user.keyboard("{ArrowRight}{Meta>}c{/Meta}");
-      expect(clip.written.at(-1)).toBe("2");
+      expect(clip.written.at(-1)).toBe("2\r\n");
       await user.keyboard("{Home}{ArrowLeft}{Control>}c{/Control}");
-      expect(clip.written.at(-1)).toBe('"x\ty"\t.A\t2');
+      expect(clip.written.at(-1)).toBe('"x\ty"\t.A\t2\r\n');
     } finally {
       clip.restore();
     }
@@ -1182,7 +1224,8 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste 
     try {
       act(() => inputOf(grid, "AETERM row 1").focus());
       await user.keyboard("{Control>}c{/Control}");
-      expect(copied).toBe('"b""c"'); // one cell is TSV too: quoted when it holds a quote
+      // one cell is TSV too: quoted when it holds a quote; a textarea's value keeps line breaks as LF
+      expect(copied).toBe('"b""c"\n');
       expect(fallback.written).toEqual([]);
       expect(document.querySelector("textarea")).toBeNull();
       expectNav(grid, "AETERM row 1");
@@ -1196,7 +1239,7 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste 
     fireEvent.copy(inputOf(grid, "AETERM row 1"), {
       clipboardData: { setData: (t: string, v: string) => data.set(t, v) },
     });
-    expect(data.get("text/plain")).toBe('"b""c"');
+    expect(data.get("text/plain")).toBe('"b""c"\r\n');
     expect(fake.engine.splices).toHaveLength(0);
   });
 
@@ -1258,6 +1301,14 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste 
       ["a\tb", "c", "1"],
       ['x"y', "z", "2"],
     ]);
+    // a raw cell starting with a quote but not closed by one is literal (RV-P22 L2)
+    await settled();
+    paste(inputOf(gridAE(), "USUBJID row 1"), 'x\t"abc\r\ny\tz\r\n');
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+    expect(fake.engine.splices[1].rows).toEqual([
+      ["x", '"abc', "1"],
+      ["y", "z", "2"],
+    ]);
   });
 
   it("17, 19: a ragged block, or a cell holding a line break, is refused whole", async () => {
@@ -1285,7 +1336,7 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste 
     expect(cellOf(grid, "USUBJID row 1").closest("td")).toHaveAttribute("data-editing", "false");
   });
 
-  it("18, 19b, 21: a one-cell clipboard starts an edit with the parsed value; plain text keeps the first line", async () => {
+  it("18, 19b, 21: a one-cell clipboard starts an edit with the parsed value; an unclosed quote is literal", async () => {
     const { user, grid } = await openGrid();
     act(() => inputOf(grid, "AETERM row 1").focus());
     paste(inputOf(grid, "AETERM row 1"), "value\r\n"); // Excel's single-cell copy
@@ -1295,7 +1346,7 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste 
     paste(inputOf(grid, "AETERM row 1"), '"a""b"\r\n'); // a quoted single cell
     expect(inputOf(grid, "AETERM row 1")).toHaveValue('a"b');
     await user.keyboard("{Escape}");
-    paste(inputOf(grid, "AETERM row 1"), '"unterminated\nsecond line'); // not a block: plain text
+    paste(inputOf(grid, "AETERM row 1"), '"unterminated'); // no closing quote: literal (RV-P22 L2)
     expect(inputOf(grid, "AETERM row 1")).toHaveValue('"unterminated');
     await user.keyboard("{Escape}");
     expect(fake.engine.splices).toHaveLength(0);
@@ -1330,5 +1381,168 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste 
     await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
     await settled();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("23: Ctrl/Meta+X and the browser's cut copy the selection as TSV and clear it in one splice (RV-P22 L3)", async () => {
+    const { user, grid } = await openGrid(COPY);
+    const clip = stubClipboard(true);
+    try {
+      act(() => cellOf(grid, "USUBJID row 1").focus());
+      await user.keyboard("{Shift>}{ArrowRight}{/Shift}{Control>}x{/Control}");
+      expect(clip.written).toEqual(['a\t"b""c"\r\n']);
+      await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+      expect(fake.engine.splices[0].rows![0]).toEqual([".", ".", "1"]);
+      await settled();
+      // a non-Latin layout: the key is localised, the code is not
+      const ev = new KeyboardEvent("keydown", {
+        key: "ч",
+        code: "KeyX",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      await user.keyboard("{ArrowDown}{ArrowRight}"); // a plain move collapses the range
+      expectNav(gridAE(), "AESEQ row 2");
+      act(() => {
+        inputOf(gridAE(), "AESEQ row 2").dispatchEvent(ev);
+      });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(clip.written.at(-1)).toBe("2\r\n");
+      await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+      await settled();
+    } finally {
+      clip.restore();
+    }
+    // the Edit menu's / context menu's cut, at the active cell
+    await user.keyboard("{Home}");
+    expectNav(gridAE(), "USUBJID row 2");
+    const data = new Map<string, string>();
+    fireEvent.cut(inputOf(gridAE(), "USUBJID row 2"), {
+      clipboardData: { setData: (t: string, v: string) => data.set(t, v) },
+    });
+    expect(data.get("text/plain")).toBe('"x\ty"\r\n');
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(3));
+    expect(fake.engine.splices[2].rows![1]).toEqual([".", ".A", "."]);
+    // blocked: a cut neither copies nor clears
+    await settled();
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    act(() => cellOf(gridAE(), "AETERM row 2").focus());
+    await user.keyboard("{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(4));
+    data.clear();
+    fireEvent.cut(inputOf(gridAE(), "AETERM row 2"), {
+      clipboardData: { setData: (t: string, v: string) => data.set(t, v) },
+    });
+    expect(data.size).toBe(0);
+    held.release();
+    await settled();
+    expect(fake.engine.splices).toHaveLength(4);
+  });
+
+  it("24: a refused copy is reported, and the focus is given back only by the synchronous fallback (RV-P22 L6)", async () => {
+    const { user, grid } = await openGrid(COPY);
+    // the async API refuses: reported, no late execCommand outside the user activation
+    const clip = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const sec = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+    const exec = Object.getOwnPropertyDescriptor(document, "execCommand");
+    let execCalls = 0;
+    let execAnswer = true;
+    Object.defineProperty(document, "execCommand", {
+      value: () => (execCalls++, execAnswer),
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: () => Promise.reject(new Error("NotAllowedError")) },
+      configurable: true,
+    });
+    Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
+    try {
+      act(() => cellOf(grid, "AETERM row 1").focus());
+      await user.keyboard("{Control>}c{/Control}");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Not written: could not copy — the browser refused the clipboard",
+      );
+      expect(execCalls).toBe(0);
+      expectNav(grid, "AETERM row 1");
+      // the synchronous fallback refuses too: reported, the focus back on the active cell
+      Object.defineProperty(window, "isSecureContext", { value: false, configurable: true });
+      execAnswer = false;
+      await user.keyboard("{ArrowDown}{Control>}c{/Control}");
+      expect(execCalls).toBe(1);
+      expect(screen.getByRole("alert")).toHaveTextContent("could not copy");
+      expect(document.querySelector("textarea")).toBeNull();
+      expectNav(grid, "AETERM row 2");
+    } finally {
+      if (clip) Object.defineProperty(navigator, "clipboard", clip);
+      else delete (navigator as { clipboard?: unknown }).clipboard;
+      if (sec) Object.defineProperty(window, "isSecureContext", sec);
+      else delete (window as { isSecureContext?: unknown }).isSecureContext;
+      if (exec) Object.defineProperty(document, "execCommand", exec);
+      else delete (document as { execCommand?: unknown }).execCommand;
+    }
+  });
+});
+
+describe("ScenarioEditor — grid keyboard — the O12 ledger: one-step undo of a grid splice (RV-P22 M1)", () => {
+  it("22: Ctrl/Meta+Z in navigation mode undoes the last grid splice, Ctrl/Meta+Y or Shift+Z redoes it — one step", async () => {
+    const { user, grid, onChange } = await openGrid(THREE);
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    await user.keyboard("{Control>}a{/Control}{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    await settled();
+    const cleared = onChange.mock.calls.at(-1)![0] as string;
+    expect(inputOf(gridAE(), "AETERM row 1")).toHaveValue(".");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(onChange.mock.calls.at(-1)![0]).toBe(THREE); // the text before the splice, byte for byte
+    await settled();
+    expect(inputOf(gridAE(), "AETERM row 1")).toHaveValue("HEADACHE");
+    expect(fake.engine.splices).toHaveLength(1); // an undo writes the text back: no splice
+    // one step: a second undo changes nothing
+    const calls = onChange.mock.calls.length;
+    await user.keyboard("{Control>}z{/Control}");
+    expect(onChange.mock.calls).toHaveLength(calls);
+    await user.keyboard("{Control>}y{/Control}");
+    expect(onChange.mock.calls.at(-1)![0]).toBe(cleared);
+    await settled();
+    await user.keyboard("{Meta>}z{/Meta}");
+    expect(onChange.mock.calls.at(-1)![0]).toBe(THREE);
+    await settled();
+    await user.keyboard("{Meta>}{Shift>}z{/Shift}{/Meta}");
+    expect(onChange.mock.calls.at(-1)![0]).toBe(cleared);
+    await settled();
+    expect(inputOf(gridAE(), "AETERM row 1")).toHaveValue(".");
+    expect(fake.engine.splices).toHaveLength(1);
+  });
+
+  it("22b: no undo once the text changed after the grid edit, nor while a splice is in flight", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<PokeHarness initial={tab().content} onChange={onChange} />);
+    await user.click(screen.getByRole("radio", { name: "Grid" }));
+    const grid = await screen.findByRole("grid", { name: "grid AE" });
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    await user.keyboard("{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    await settled();
+    await user.click(screen.getByRole("button", { name: "poke" })); // a write from elsewhere
+    await settled();
+    const poked = onChange.mock.calls.at(-1)![0] as string;
+    act(() => cellOf(gridAE(), "AETERM row 1").focus());
+    await user.keyboard("{Control>}z{/Control}");
+    expect(onChange.mock.calls.at(-1)![0]).toBe(poked);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Not written: nothing to undo — the text changed after the last grid edit",
+    );
+    // blocked: a splice in flight takes no undo
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    await user.keyboard("{ArrowRight}{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+    const calls = onChange.mock.calls.length;
+    await user.keyboard("{Control>}z{/Control}");
+    expect(onChange.mock.calls).toHaveLength(calls);
+    held.release();
+    await settled();
   });
 });
