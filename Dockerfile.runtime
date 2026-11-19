@@ -14,10 +14,10 @@
 #   docker build -f Dockerfile.runtime -t corej-rule-editor-web:local .
 #
 # Published as docker.io/p300/corej-rule-editor-web (README § Container image). The base
-# image is the build arg NGINX_IMAGE; CI keeps the default, Docker Hub's nginx:1.27-alpine.
+# image is the build arg NGINX_IMAGE; CI keeps the default, Docker Hub's nginx:1.30.7-alpine.
 # Everything below the FROM is the self-building Dockerfile's runtime stage — keep the two in
 # step; the comments that explain it live there (and in DOCKER.md).
-ARG NGINX_IMAGE=nginx:1.27-alpine
+ARG NGINX_IMAGE=nginx:1.30.7-alpine
 FROM ${NGINX_IMAGE}
 
 ARG API_UPSTREAM_URL=http://rule-editor-rest:8081

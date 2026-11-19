@@ -32,7 +32,7 @@
 # node:24-slim, not -alpine: the lock file is resolved on glibc, and vite's native bindings
 # (rolldown) are platform packages.
 ARG NODE_IMAGE=node:24-slim
-ARG NGINX_IMAGE=nginx:1.27-alpine
+ARG NGINX_IMAGE=nginx:1.30.7-alpine
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /src
