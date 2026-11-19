@@ -474,7 +474,8 @@ function isComposing(e: React.KeyboardEvent): boolean {
  * The data cell's input holds the focus in both modes (KL-C4 design B: an IME composition needs an
  * editable target, and the owner's probe of a focused `<td>` was not in); the mode comes from the
  * edit state, never from the focused element (`data-editing` on the gridcell). In navigation mode
- * the input's whole value is selected; focusing it starts no edit and leaving it commits nothing.
+ * the input's whole value is selected; focusing it starts no edit and leaving it commits nothing,
+ * and its own cut / undo / redo (Ctrl/Meta+X / Z / Y) are prevented — they would rewrite the value.
  * The arrows move the active cell (clamped), Tab / Shift+Tab walk the data cells and wrap at the
  * row ends (skipping column 0, which ← still reaches; leaving the grid past the last / first data
  * cell), Home / End go to the row's first data cell / last cell (with Ctrl or Meta: the grid's
@@ -731,6 +732,12 @@ function DatasetGrid({
         setActive({ row: rows.length - 1, col: lastCol });
         focusNext.current = "cell";
       }
+      return;
+    }
+    if (mod && /^[xyz]$/i.test(ev.key)) {
+      // the focused input's own cut / undo / redo would rewrite its value and so start an edit no
+      // key asked for: navigation mode changes data only by its own keys (as with the <td> focus)
+      ev.preventDefault();
       return;
     }
     if (mod && (ev.key === "c" || ev.key === "C")) {

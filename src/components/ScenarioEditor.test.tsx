@@ -903,6 +903,38 @@ describe("ScenarioEditor — grid keyboard — the O12 ledger: design B, the inp
     expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "頭痛", "1"]);
   });
 
+  it("6D: in navigation mode the input's own cut / undo / redo are prevented: they would start an edit", async () => {
+    const { grid } = await openGrid();
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    for (const init of [
+      { key: "x", ctrlKey: true },
+      { key: "z", ctrlKey: true },
+      { key: "y", ctrlKey: true },
+      { key: "Z", metaKey: true, shiftKey: true },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      act(() => {
+        inputOf(grid, "AETERM row 1").dispatchEvent(ev);
+      });
+      expect(ev.defaultPrevented).toBe(true);
+    }
+    expectNav(grid, "AETERM row 1");
+    expect(inputOf(grid, "AETERM row 1")).toHaveValue("HEADACHE");
+    // in edit mode they stay the input's
+    fireEvent.keyDown(inputOf(grid, "AETERM row 1"), { key: "F2" });
+    const undo = new KeyboardEvent("keydown", {
+      key: "z",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      inputOf(grid, "AETERM row 1").dispatchEvent(undo);
+    });
+    expect(undo.defaultPrevented).toBe(false);
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
   it("6C: focusing an input starts no edit; a plain click starts one with the cell's text", async () => {
     const { user, grid } = await openGrid();
     act(() => inputOf(grid, "AESEQ row 2").focus()); // as Tab into the grid does
