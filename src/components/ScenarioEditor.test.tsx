@@ -321,11 +321,9 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     await waitFor(() =>
       expect(screen.queryByText(/Re-reading the text|Writing the grid/)).toBeNull(),
     );
-    const next = within(screen.getByRole("grid", { name: "grid AE" })).getByLabelText(
-      "AESEQ row 1",
-    );
-    // RX2: Tab committed and moved the active cell; the focus sits on its gridcell
-    expect(next.closest("td")).toHaveFocus();
+    // RX2: Tab committed and moved the active cell; its input keeps the focus in navigation mode
+    // (KL-C8: the gridcell held it before design B)
+    expectNav(screen.getByRole("grid", { name: "grid AE" }), "AESEQ row 1");
     expect(
       within(screen.getByRole("grid", { name: "grid AE" })).getByLabelText("AETERM row 1"),
     ).toHaveValue("NAUSEA");
@@ -403,7 +401,9 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
     await user.click(cell);
     await user.keyboard("9{Escape}");
     expect(cell).toHaveValue("1");
-    expect(cell).not.toHaveFocus();
+    // KL-C8: the input keeps the focus, but in navigation mode — the 9 is gone and nothing
+    // typed after Escape can commit (the guarantee, through the splice count below)
+    expectNav(grid, "AESEQ row 1");
     act(() => cell.blur());
     expect(fake.engine.splices).toHaveLength(0);
     // a fresh edit after Escape starts from the cell's value and commits what is shown
@@ -414,32 +414,47 @@ describe("ScenarioEditor — splices in flight (review 2, 6, 10)", () => {
   });
 });
 
+// ---- grid keyboard helpers (shared by the RX2 suite and the O12 ledger suite) -----------------
+
+/**
+ * The focusable element of the data cell labelled `label`: its input, which holds the focus in
+ * navigation mode too (PLAN-rule-editor-keyboard-ledger KL-C4 design B; it was the `<td>` before).
+ */
+function cellOf(grid: HTMLElement, label: string): HTMLElement {
+  return within(grid).getByLabelText(label);
+}
+
+/** The input of the data cell labelled `label`. */
+function inputOf(grid: HTMLElement, label: string): HTMLInputElement {
+  return within(grid).getByLabelText(label);
+}
+
+/** Column 0's focusable element: the row's remove button. */
+function removeOf(grid: HTMLElement, row: number): HTMLElement {
+  return within(grid).getByLabelText(`remove row ${row}`);
+}
+
+/** The grid of block AE as it is now (a splice re-renders it). */
+function gridAE(): HTMLElement {
+  return screen.getByRole("grid", { name: "grid AE" });
+}
+
+async function openGrid(initial = tab().content, onChange = vi.fn()) {
+  const user = userEvent.setup();
+  renderWithProviders(<Harness initial={initial} onChange={onChange} />);
+  await user.click(screen.getByRole("radio", { name: "Grid" }));
+  const grid = await screen.findByRole("grid", { name: "grid AE" });
+  return { user, grid, onChange };
+}
+
+/** Waits until the splice's re-parse is in: the grid takes edits again. */
+async function settled() {
+  await waitFor(() =>
+    expect(screen.queryByText(/Re-reading the text|Writing the grid/)).toBeNull(),
+  );
+}
+
 describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)", () => {
-  /** The `<td>` gridcell of the input labelled `label`. */
-  function cellOf(grid: HTMLElement, label: string): HTMLElement {
-    return within(grid).getByLabelText(label).closest("td") as HTMLElement;
-  }
-
-  /** Column 0's focusable element: the row's remove button. */
-  function removeOf(grid: HTMLElement, row: number): HTMLElement {
-    return within(grid).getByLabelText(`remove row ${row}`);
-  }
-
-  async function openGrid(initial = tab().content, onChange = vi.fn()) {
-    const user = userEvent.setup();
-    renderWithProviders(<Harness initial={initial} onChange={onChange} />);
-    await user.click(screen.getByRole("radio", { name: "Grid" }));
-    const grid = await screen.findByRole("grid", { name: "grid AE" });
-    return { user, grid, onChange };
-  }
-
-  /** Waits until the splice's re-parse is in: the grid takes edits again. */
-  async function settled() {
-    await waitFor(() =>
-      expect(screen.queryByText(/Re-reading the text|Writing the grid/)).toBeNull(),
-    );
-  }
-
   it("is an ARIA grid: one tab stop among its cells, a named row-header column, unique labels", async () => {
     const { grid } = await openGrid();
     const cells = within(grid).getAllByRole("gridcell");
@@ -447,13 +462,24 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     const body = grid.querySelector("tbody")!;
     expect(body.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
     expect(cellOf(grid, "USUBJID row 1")).toHaveAttribute("tabindex", "0");
-    // RV-O12-M-B L6: no selection model, so no aria-selected; the column-0 header is named
-    expect(grid.querySelector("[aria-selected]")).toBeNull();
+    // KL-C9 lifts RV-O12-M-B L6 (owner KL-Q1 (c)): a multi-selectable grid; every data cell
+    // carries aria-selected (the active cell alone is the selection), column 0's cells none
+    expect(grid).toHaveAttribute("aria-multiselectable", "true");
+    expect(grid.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+    expect(cellOf(grid, "USUBJID row 1").closest("td")).toHaveAttribute("aria-selected", "true");
+    expect(grid.querySelectorAll('[aria-selected="false"]')).toHaveLength(2 * 3 - 1);
+    expect(removeOf(grid, 1).closest("td")).not.toHaveAttribute("aria-selected");
+    // the column-0 header is named
     expect(within(grid).getByRole("columnheader", { name: "row actions" })).toBeInTheDocument();
     // the td repeats no label: the input's label stays unique
     expect(within(grid).getAllByLabelText("AESEQ row 1")).toHaveLength(1);
+    // KL-C8 (design B): the roving tabindex is on the active cell's input, none on the <td>s
     for (const input of within(grid).getAllByRole("textbox"))
-      expect(input).toHaveAttribute("tabindex", "-1");
+      expect(input).toHaveAttribute(
+        "tabindex",
+        input === inputOf(grid, "USUBJID row 1") ? "0" : "-1",
+      );
+    for (const td of cells) expect(td).not.toHaveAttribute("tabindex");
     // a missing cell is described as one
     const missing = within(grid).getByLabelText("AETERM row 2");
     expect(missing).toHaveAccessibleDescription("missing value");
@@ -465,20 +491,20 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     // past the toolbar and the column headers' buttons: Tab lands on the cells' one stop
     for (let i = 0; i < 20 && !grid.querySelector("tbody")!.contains(document.activeElement); i++)
       await user.tab();
-    expect(cellOf(grid, "USUBJID row 1")).toHaveFocus();
+    expectNav(grid, "USUBJID row 1");
     await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
-    expect(cellOf(grid, "AESEQ row 1")).toHaveFocus(); // clamped at the last column
+    expectNav(grid, "AESEQ row 1"); // clamped at the last column
     await user.keyboard("{ArrowDown}{ArrowDown}");
-    expect(cellOf(grid, "AESEQ row 2")).toHaveFocus(); // clamped at the last row
+    expectNav(grid, "AESEQ row 2"); // clamped at the last row
     await user.keyboard("{Home}");
-    expect(cellOf(grid, "USUBJID row 2")).toHaveFocus(); // the first DATA cell
+    expectNav(grid, "USUBJID row 2"); // the first DATA cell
     await user.keyboard("{ArrowLeft}");
     expect(removeOf(grid, 2)).toHaveFocus(); // column 0: the focus is on its button
     expect(removeOf(grid, 2)).toHaveAttribute("tabindex", "0");
     await user.keyboard("{End}");
-    expect(cellOf(grid, "AESEQ row 2")).toHaveFocus();
+    expectNav(grid, "AESEQ row 2");
     await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
-    expect(cellOf(grid, "AESEQ row 1")).toHaveFocus();
+    expectNav(grid, "AESEQ row 1");
     expect(fake.engine.splices).toHaveLength(0);
   });
 
@@ -486,14 +512,14 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     const { user, grid } = await openGrid();
     act(() => cellOf(grid, "AESEQ row 1").focus());
     await user.tab();
-    expect(cellOf(grid, "USUBJID row 2")).toHaveFocus(); // wrapped past the remove cell
+    expectNav(grid, "USUBJID row 2"); // wrapped past the remove cell
     await user.tab({ shift: true });
-    expect(cellOf(grid, "AESEQ row 1")).toHaveFocus();
+    expectNav(grid, "AESEQ row 1");
     // from the remove cell (reached with ←) Tab goes to the row's first data cell
     act(() => cellOf(grid, "USUBJID row 2").focus());
     await user.keyboard("{ArrowLeft}");
     await user.tab();
-    expect(cellOf(grid, "USUBJID row 2")).toHaveFocus();
+    expectNav(grid, "USUBJID row 2");
     // past the last data cell: out of the grid's cells
     act(() => cellOf(grid, "AESEQ row 2").focus());
     await user.tab();
@@ -515,7 +541,7 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "HEADACHES", "1"]);
     // Enter committed and moved down; the focus is on that gridcell after the re-parse
     await settled();
-    expect(cellOf(screen.getByRole("grid", { name: "grid AE" }), "AETERM row 2")).toHaveFocus();
+    expectNav(screen.getByRole("grid", { name: "grid AE" }), "AETERM row 2");
     await user.keyboard("X");
     expect(
       within(screen.getByRole("grid", { name: "grid AE" })).getByLabelText("AETERM row 2"),
@@ -525,9 +551,9 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     expect(fake.engine.splices[1].rows![1]).toEqual(["01-701-1016", "X", "2"]);
     await settled();
     const g = screen.getByRole("grid", { name: "grid AE" });
-    expect(cellOf(g, "AETERM row 1")).toHaveFocus();
+    expectNav(g, "AETERM row 1");
     await user.keyboard("{F2}7{Escape}");
-    expect(cellOf(g, "AETERM row 1")).toHaveFocus();
+    expectNav(g, "AETERM row 1");
     expect(within(g).getByLabelText("AETERM row 1")).toHaveValue("HEADACHES");
     expect(fake.engine.splices).toHaveLength(2);
   });
@@ -557,7 +583,7 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
       );
     });
     expect(within(grid).getByLabelText("AETERM row 1")).toHaveValue("HEADACHE");
-    expect(cell).toHaveFocus();
+    expectNav(grid, "AETERM row 1");
     // a paste replaces the cell's content, as a typed key does; on column 0 it edits column 1
     fireEvent.paste(cell, { clipboardData: { getData: () => "PASTED" } });
     expect(within(grid).getByLabelText("AETERM row 1")).toHaveValue("PASTED");
@@ -576,7 +602,7 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
     expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "Z", "1"]);
     await settled();
-    expect(cellOf(screen.getByRole("grid", { name: "grid AE" }), "AESEQ row 1")).toHaveFocus();
+    expectNav(screen.getByRole("grid", { name: "grid AE" }), "AESEQ row 1");
   });
 
   it("refuses to start an edit while a splice is in flight, but still moves (C6)", async () => {
@@ -587,12 +613,13 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     await user.keyboard("Q{Enter}");
     await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
     expect(await screen.findByText("Writing the grid edit…")).toBeInTheDocument();
-    expect(cellOf(grid, "AETERM row 2")).toHaveFocus();
+    expectNav(grid, "AETERM row 2");
     await user.keyboard("W{Enter}{F2}");
     expect(within(grid).getByLabelText("AETERM row 2")).toHaveValue(".");
-    expect(within(grid).getByLabelText("AETERM row 2")).not.toHaveFocus();
+    // no edit started: the input keeps the focus in navigation mode (KL-C8)
+    expectNav(grid, "AETERM row 2");
     await user.keyboard("{ArrowRight}");
-    expect(cellOf(grid, "AESEQ row 2")).toHaveFocus();
+    expectNav(grid, "AESEQ row 2");
     held.release();
     await settled();
     expect(fake.engine.splices).toHaveLength(1);
@@ -678,7 +705,598 @@ describe("ScenarioEditor — grid keyboard (PLAN-feature-rule-editor-extras RX2)
     expect(within(grid).getByLabelText("USUBJID row 2")).toHaveFocus();
     expect(within(grid).getByLabelText("USUBJID row 2")).toHaveValue("x");
     await user.keyboard("{Escape}");
-    expect(cellOf(grid, "USUBJID row 2")).toHaveFocus();
+    expectNav(grid, "USUBJID row 2");
     expect(fake.engine.splices).toHaveLength(0);
+  });
+});
+
+// ---- the O12 ledger (PLAN-rule-editor-keyboard-ledger) -------------------------------------------
+
+/**
+ * Navigation mode on `label` (KL-C4 design B): its input holds the focus, the cell is not
+ * editing, and the input's whole value is selected (so a composition replaces it).
+ */
+function expectNav(grid: HTMLElement, label: string) {
+  const input = inputOf(grid, label);
+  expect(input).toHaveFocus();
+  expect(input.closest("td")).toHaveAttribute("data-editing", "false");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
+}
+
+/** The AE block with a third row, so a range has cells outside it. */
+const THREE = tab().content.replace(
+  "01-701-1016 | . | 2\n",
+  "01-701-1016 | . | 2\n01-701-1017 | NAUSEA | 3\n",
+);
+
+/** The labels of the data cells whose gridcell is `aria-selected="true"`. */
+function selected(grid: HTMLElement): string[] {
+  return Array.from(grid.querySelectorAll('td[aria-selected="true"]')).map((td) =>
+    td.querySelector("input")!.getAttribute("aria-label")!,
+  );
+}
+
+function paste(el: HTMLElement, text: string) {
+  fireEvent.paste(el, { clipboardData: { getData: () => text } });
+}
+
+/** Edit mode on `label`: its input holds the focus and the cell is editing. */
+function expectEditing(grid: HTMLElement, label: string) {
+  const input = inputOf(grid, label);
+  expect(input).toHaveFocus();
+  expect(input.closest("td")).toHaveAttribute("data-editing", "true");
+}
+
+describe("ScenarioEditor — grid keyboard — the O12 ledger: Ctrl+Home / End, Delete, the IME guard (PLAN-rule-editor-keyboard-ledger)", () => {
+  // -- K1: Ctrl/Meta+Home / End, Delete / Backspace, the composition guard -----------------------
+
+  it("1-2: Ctrl+Home / Ctrl+End (and Meta) go to the grid's first data cell / last cell", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AETERM row 2").focus());
+    await user.keyboard("{Control>}{Home}{/Control}");
+    expectNav(grid, "USUBJID row 1");
+    await user.keyboard("{Control>}{End}{/Control}");
+    expectNav(grid, "AESEQ row 2");
+    await user.keyboard("{Meta>}{Home}{/Meta}");
+    expectNav(grid, "USUBJID row 1");
+    await user.keyboard("{Meta>}{End}{/Meta}");
+    expectNav(grid, "AESEQ row 2");
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("3: plain Home / End stay row-local; Ctrl+Home in edit mode is the input's", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AETERM row 2").focus());
+    await user.keyboard("{Home}");
+    expectNav(grid, "USUBJID row 2");
+    await user.keyboard("{End}");
+    expectNav(grid, "AESEQ row 2");
+    await user.keyboard("{ArrowLeft}{Enter}{Control>}{Home}{/Control}");
+    expectEditing(grid, "AETERM row 2");
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("4: Delete / Backspace clear a data cell to the missing sentinel in one splice, staying in navigation mode", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    await user.keyboard("{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows).toEqual([
+      ["01-701-1015", ".", "1"],
+      ["01-701-1016", ".", "2"],
+    ]);
+    await settled();
+    expect(inputOf(gridAE(), "AETERM row 1")).toHaveValue(".");
+    expectNav(gridAE(), "AETERM row 1");
+    await user.keyboard("{ArrowRight}{Backspace}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+    expect(fake.engine.splices[1].rows![0]).toEqual(["01-701-1015", ".", "."]);
+    await settled();
+    expectNav(gridAE(), "AESEQ row 1");
+  });
+
+  it("5: Delete / Backspace do nothing on column 0, on a cell already '.', or while blocked", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "USUBJID row 1").focus());
+    await user.keyboard("{ArrowLeft}");
+    expect(removeOf(grid, 1)).toHaveFocus();
+    await user.keyboard("{Delete}{Backspace}");
+    act(() => cellOf(grid, "AETERM row 2").focus()); // holds "."
+    await user.keyboard("{Delete}{Backspace}");
+    expect(fake.engine.splices).toHaveLength(0);
+    expect(within(grid).getAllByRole("row")).toHaveLength(3); // the header row + two
+    // blocked: a splice in flight
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    act(() => cellOf(grid, "AESEQ row 1").focus());
+    await user.keyboard("{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(await screen.findByText("Writing the grid edit…")).toBeInTheDocument();
+    await user.keyboard("{ArrowLeft}{Delete}{Backspace}");
+    held.release();
+    await settled();
+    expect(fake.engine.splices).toHaveLength(1);
+  });
+
+  it("8: Enter / Escape during an IME composition neither commit nor drop the cell edit (F7)", async () => {
+    const { user, grid } = await openGrid();
+    act(() => cellOf(grid, "AETERM row 1").focus());
+    await user.keyboard("{Enter}X");
+    const input = inputOf(grid, "AETERM row 1");
+    expect(input).toHaveValue("HEADACHEX");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Process", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    fireEvent.keyDown(input, { key: "Tab", isComposing: true });
+    expect(fake.engine.splices).toHaveLength(0);
+    expectEditing(grid, "AETERM row 1");
+    expect(input).toHaveValue("HEADACHEX");
+    // once the composition is over, Enter commits as before
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "HEADACHEX", "1"]);
+  });
+
+  it("9: the #expectViolationAt draft adds no line on an Enter that confirms an IME candidate (F7)", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<Harness initial={tab().content} onChange={onChange} />);
+    await user.click(screen.getByRole("button", { name: "+ #expectViolationAt" }));
+    const draft = screen.getByLabelText("expectViolationAt 2");
+    await user.type(draft, "AESEQ=2");
+    fireEvent.keyDown(draft, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(draft, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(draft, { key: "Escape", keyCode: 229 });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("expectViolationAt 2")).toHaveValue("AESEQ=2");
+    await user.keyboard("{Enter}");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0]).toContain("#expectViolationAt AESEQ=2\n");
+  });
+});
+describe("ScenarioEditor — grid keyboard — the O12 ledger: design B, the input holds the focus (PLAN-rule-editor-keyboard-ledger)", () => {
+  // -- K1b: design B, the active cell's input holds the focus in navigation mode -------------------
+
+  it("6B: in navigation mode the active input is the one Tab stop with its value selected; a composition starts an edit there", async () => {
+    const { user, grid } = await openGrid();
+    for (let i = 0; i < 20 && !grid.querySelector("tbody")!.contains(document.activeElement); i++)
+      await user.tab();
+    expectNav(grid, "USUBJID row 1");
+    const body = grid.querySelector("tbody")!;
+    expect(body.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+    expect(inputOf(grid, "USUBJID row 1")).toHaveAttribute("tabindex", "0");
+    for (const td of within(grid).getAllByRole("gridcell"))
+      expect(td).not.toHaveAttribute("tabindex");
+    // arrows move the focus between inputs, starting no edit and committing nothing on the blur
+    await user.keyboard("{ArrowRight}{ArrowDown}");
+    expectNav(grid, "AETERM row 2");
+    expect(inputOf(grid, "AETERM row 2")).toHaveAttribute("tabindex", "0");
+    expect(inputOf(grid, "USUBJID row 1")).toHaveAttribute("tabindex", "-1");
+    await user.keyboard("{ArrowUp}");
+    expectNav(grid, "AETERM row 1");
+    expect(fake.engine.splices).toHaveLength(0);
+    // an IME keystroke is left to the browser: no default prevented, no edit started by the key
+    const input = inputOf(grid, "AETERM row 1");
+    const ime = new KeyboardEvent("keydown", {
+      key: "Process",
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      input.dispatchEvent(ime);
+    });
+    expect(ime.defaultPrevented).toBe(false);
+    expectNav(grid, "AETERM row 1");
+    // the composition starts in the focused input: the cell edits, its value not written yet
+    fireEvent.compositionStart(input, { data: "" });
+    expectEditing(grid, "AETERM row 1");
+    expect(input).toHaveValue("HEADACHE");
+    // the composed text arrives as an input event and replaces the (selected) content
+    fireEvent.change(input, { target: { value: "頭痛" } });
+    fireEvent.compositionEnd(input, { data: "頭痛" });
+    expect(input).toHaveValue("頭痛");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows![0]).toEqual(["01-701-1015", "頭痛", "1"]);
+  });
+
+  it("6C: focusing an input starts no edit; a plain click starts one with the cell's text", async () => {
+    const { user, grid } = await openGrid();
+    act(() => inputOf(grid, "AESEQ row 2").focus()); // as Tab into the grid does
+    expect(inputOf(grid, "AESEQ row 2").closest("td")).toHaveAttribute("data-editing", "false");
+    expect(inputOf(grid, "AESEQ row 2")).toHaveAttribute("tabindex", "0");
+    act(() => inputOf(grid, "AESEQ row 2").blur());
+    expect(fake.engine.splices).toHaveLength(0);
+    await user.click(inputOf(grid, "AETERM row 1"));
+    expectEditing(grid, "AETERM row 1");
+    expect(inputOf(grid, "AETERM row 1")).toHaveValue("HEADACHE");
+    await user.keyboard("{Escape}");
+    expectNav(grid, "AETERM row 1");
+    act(() => inputOf(grid, "AETERM row 1").blur());
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("7: an IME keystroke on column 0 moves the focus to column 1's input at once; blocked, nothing starts", async () => {
+    const { user, grid } = await openGrid();
+    act(() => inputOf(grid, "USUBJID row 1").focus());
+    await user.keyboard("{ArrowLeft}");
+    expect(removeOf(grid, 1)).toHaveFocus();
+    // read the focus in the same dispatch, after React's root listener and before act() flushes
+    let seen: Element | null = null;
+    const listener = () => {
+      seen = document.activeElement;
+    };
+    document.addEventListener("keydown", listener);
+    const ime = new KeyboardEvent("keydown", {
+      key: "Process",
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    });
+    try {
+      act(() => {
+        removeOf(grid, 1).dispatchEvent(ime);
+      });
+    } finally {
+      document.removeEventListener("keydown", listener);
+    }
+    expect(seen).toBe(inputOf(grid, "USUBJID row 1"));
+    expect(ime.defaultPrevented).toBe(false);
+    expectNav(grid, "USUBJID row 1");
+    fireEvent.compositionStart(inputOf(grid, "USUBJID row 1"), { data: "" });
+    expectEditing(grid, "USUBJID row 1");
+    await user.keyboard("{Escape}");
+    // blocked: the keystroke moves nothing and starts nothing
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    await user.keyboard("{ArrowRight}{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    act(() => removeOf(grid, 2).focus());
+    act(() => {
+      removeOf(grid, 2).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Process", keyCode: 229, bubbles: true }),
+      );
+    });
+    expect(removeOf(grid, 2)).toHaveFocus();
+    held.release();
+    await settled();
+    expect(fake.engine.splices).toHaveLength(1);
+  });
+});
+
+describe("ScenarioEditor — grid keyboard — the O12 ledger: the range selection (PLAN-rule-editor-keyboard-ledger)", () => {
+  // -- K2: the range selection model --------------------------------------------------------------
+
+  it("10: Shift+arrows extend a range marked aria-selected; a plain arrow collapses it", async () => {
+    const { user, grid } = await openGrid(THREE);
+    expect(grid).toHaveAttribute("aria-multiselectable", "true");
+    act(() => inputOf(grid, "USUBJID row 1").focus());
+    expect(selected(grid)).toEqual(["USUBJID row 1"]);
+    await user.keyboard("{Shift>}{ArrowRight}{ArrowDown}{/Shift}");
+    expectNav(grid, "AETERM row 2");
+    expect(selected(grid)).toEqual([
+      "USUBJID row 1",
+      "AETERM row 1",
+      "USUBJID row 2",
+      "AETERM row 2",
+    ]);
+    expect(grid.querySelectorAll('td[aria-selected="false"]')).toHaveLength(9 - 4);
+    for (let r = 1; r <= 3; r++)
+      expect(removeOf(grid, r).closest("td")).not.toHaveAttribute("aria-selected");
+    await user.keyboard("{ArrowRight}");
+    expectNav(grid, "AESEQ row 2");
+    expect(selected(grid)).toEqual(["AESEQ row 2"]);
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("11: Shift+← stops at column 1; Ctrl+Shift+End, Ctrl+A and Shift+click select, Shift+click starts no edit", async () => {
+    const { user, grid } = await openGrid(THREE);
+    act(() => inputOf(grid, "USUBJID row 2").focus());
+    await user.keyboard("{Shift>}{ArrowLeft}{ArrowLeft}{/Shift}");
+    expectNav(grid, "USUBJID row 2");
+    expect(selected(grid)).toEqual(["USUBJID row 2"]);
+    await user.keyboard("{Control>}{Shift>}{End}{/Shift}{/Control}");
+    expectNav(grid, "AESEQ row 3");
+    expect(selected(grid)).toHaveLength(6); // rows 2-3, all three columns
+    await user.keyboard("{Control>}{Shift>}{Home}{/Shift}{/Control}");
+    expect(selected(grid)).toEqual(["USUBJID row 1", "USUBJID row 2"]); // anchored at row 2
+    await user.keyboard("{Shift>}{End}{/Shift}");
+    expect(selected(grid)).toEqual(
+      ["USUBJID row 1", "AETERM row 1", "AESEQ row 1"].concat([
+        "USUBJID row 2",
+        "AETERM row 2",
+        "AESEQ row 2",
+      ]),
+    );
+    await user.keyboard("{Escape}");
+    expect(selected(grid)).toEqual(["AESEQ row 1"]);
+    await user.keyboard("{Control>}a{/Control}");
+    expect(selected(grid)).toHaveLength(9);
+    await user.keyboard("{Home}");
+    await user.keyboard("{Meta>}a{/Meta}");
+    expect(selected(grid)).toHaveLength(9);
+    // Shift+click: the rectangle from the active cell, in navigation mode
+    act(() => inputOf(grid, "USUBJID row 1").focus());
+    await user.keyboard("{ArrowRight}{ArrowLeft}"); // a plain move collapses
+    await user.keyboard("{Shift>}");
+    await user.click(inputOf(grid, "AETERM row 3"));
+    await user.keyboard("{/Shift}");
+    expectNav(grid, "AETERM row 3");
+    expect(selected(grid)).toEqual([
+      "USUBJID row 1",
+      "AETERM row 1",
+      "USUBJID row 2",
+      "AETERM row 2",
+      "USUBJID row 3",
+      "AETERM row 3",
+    ]);
+    // a plain click collapses the range and edits
+    await user.click(inputOf(grid, "AESEQ row 1"));
+    expectEditing(grid, "AESEQ row 1");
+    expect(selected(grid)).toEqual(["AESEQ row 1"]);
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("12: Delete clears a range in one splice; while blocked it clears nothing", async () => {
+    const { user, grid } = await openGrid(THREE);
+    act(() => inputOf(grid, "AETERM row 2").focus());
+    await user.keyboard("{Shift>}{ArrowDown}{ArrowRight}{/Shift}{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows).toEqual([
+      ["01-701-1015", "HEADACHE", "1"],
+      ["01-701-1016", ".", "."],
+      ["01-701-1017", ".", "."],
+    ]);
+    await settled();
+    // the range survives the re-parse
+    expect(selected(gridAE())).toEqual([
+      "AETERM row 2",
+      "AESEQ row 2",
+      "AETERM row 3",
+      "AESEQ row 3",
+    ]);
+    expectNav(gridAE(), "AESEQ row 3");
+    // blocked: a splice in flight
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    await user.keyboard("{Control>}a{/Control}{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+    await user.keyboard("{Delete}{Backspace}");
+    held.release();
+    await settled();
+    expect(fake.engine.splices).toHaveLength(2);
+  });
+});
+
+describe("ScenarioEditor — grid keyboard — the O12 ledger: TSV copy / paste (PLAN-rule-editor-keyboard-ledger)", () => {
+  // -- K2: copy / paste as TSV ---------------------------------------------------------------------
+
+  const COPY = [
+    "#!RuleTest",
+    "#test X expect=violation",
+    "dataset AE",
+    "col USUBJID type=Char",
+    "col AETERM type=Char",
+    "col AESEQ type=Num",
+    "---",
+    'a | b"c | 1',
+    "x\ty | .A | 2",
+    "---",
+    "",
+  ].join("\n");
+
+  function stubClipboard(secure: boolean) {
+    const written: string[] = [];
+    const clip = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const sec = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: (t: string) => (written.push(t), Promise.resolve()) },
+      configurable: true,
+    });
+    Object.defineProperty(window, "isSecureContext", { value: secure, configurable: true });
+    return {
+      written,
+      restore: () => {
+        if (clip) Object.defineProperty(navigator, "clipboard", clip);
+        else delete (navigator as { clipboard?: unknown }).clipboard;
+        if (sec) Object.defineProperty(window, "isSecureContext", sec);
+        else delete (window as { isSecureContext?: unknown }).isSecureContext;
+      },
+    };
+  }
+
+  it("13: Ctrl+C copies the range as TSV (quoted where needed), one cell as its field, column 0 as the row", async () => {
+    const { user, grid } = await openGrid(COPY);
+    const clip = stubClipboard(true);
+    try {
+      act(() => inputOf(grid, "USUBJID row 1").focus());
+      await user.keyboard("{Shift>}{ArrowRight}{ArrowDown}{/Shift}");
+      const input = inputOf(grid, "AETERM row 2");
+      const copy = new KeyboardEvent("keydown", {
+        key: "c",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        input.dispatchEvent(copy);
+      });
+      expect(copy.defaultPrevented).toBe(true);
+      expect(clip.written).toEqual(['a\t"b""c"\r\n"x\ty"\t.A']);
+      await user.keyboard("{ArrowRight}{Meta>}c{/Meta}");
+      expect(clip.written.at(-1)).toBe("2");
+      await user.keyboard("{Home}{ArrowLeft}{Control>}c{/Control}");
+      expect(clip.written.at(-1)).toBe('"x\ty"\t.A\t2');
+    } finally {
+      clip.restore();
+    }
+    // the fallback without a secure context: a hidden textarea, then the focus is given back
+    const fallback = stubClipboard(false);
+    const exec = Object.getOwnPropertyDescriptor(document, "execCommand");
+    let copied: string | null = null;
+    Object.defineProperty(document, "execCommand", {
+      value: (cmd: string) => {
+        // what execCommand copies: the focused textarea's selection
+        const ta = document.activeElement;
+        if (cmd === "copy" && ta instanceof HTMLTextAreaElement)
+          copied = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+        return true;
+      },
+      configurable: true,
+    });
+    try {
+      act(() => inputOf(grid, "AETERM row 1").focus());
+      await user.keyboard("{Control>}c{/Control}");
+      expect(copied).toBe('"b""c"'); // one cell is TSV too: quoted when it holds a quote
+      expect(fallback.written).toEqual([]);
+      expect(document.querySelector("textarea")).toBeNull();
+      expectNav(grid, "AETERM row 1");
+    } finally {
+      fallback.restore();
+      if (exec) Object.defineProperty(document, "execCommand", exec);
+      else delete (document as { execCommand?: unknown }).execCommand;
+    }
+    // the browser's Edit → Copy (the copy event) carries the same text
+    const data = new Map<string, string>();
+    fireEvent.copy(inputOf(grid, "AETERM row 1"), {
+      clipboardData: { setData: (t: string, v: string) => data.set(t, v) },
+    });
+    expect(data.get("text/plain")).toBe('"b""c"');
+    expect(fake.engine.splices).toHaveLength(0);
+  });
+
+  it("14: a TSV paste is one splice from the anchor, and the pasted block becomes the selection", async () => {
+    const { grid } = await openGrid(THREE);
+    act(() => inputOf(grid, "AETERM row 1").focus());
+    paste(inputOf(grid, "AETERM row 1"), "A\tB\r\nC\tD\r\n");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows).toEqual([
+      ["01-701-1015", "A", "B"],
+      ["01-701-1016", "C", "D"],
+      ["01-701-1017", "NAUSEA", "3"],
+    ]);
+    await settled();
+    const g = gridAE();
+    expect(selected(g)).toEqual(["AETERM row 1", "AESEQ row 1", "AETERM row 2", "AESEQ row 2"]);
+    expectNav(g, "AETERM row 1");
+    // the same block again changes nothing: no splice
+    paste(inputOf(g, "AETERM row 1"), "A\tB\nC\tD");
+    await settled();
+    expect(fake.engine.splices).toHaveLength(1);
+    expect(selected(gridAE())).toHaveLength(4);
+  });
+
+  it("14b: with a range selected the paste is anchored at its top-left", async () => {
+    const { user, grid } = await openGrid(THREE);
+    act(() => inputOf(grid, "AESEQ row 3").focus());
+    await user.keyboard("{Shift>}{ArrowUp}{ArrowLeft}{/Shift}");
+    paste(inputOf(grid, "AETERM row 2"), "P\tQ");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows![1]).toEqual(["01-701-1016", "P", "Q"]);
+    expect(fake.engine.splices[0].rows![2]).toEqual(["01-701-1017", "NAUSEA", "3"]);
+  });
+
+  it("15: a paste wider than the grid is refused whole on the alert line; rows past the end are appended", async () => {
+    const { grid } = await openGrid();
+    act(() => inputOf(grid, "AETERM row 1").focus());
+    paste(inputOf(grid, "AETERM row 1"), "a\tb\tc");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not written: the pasted block is 3 columns wide; from AETERM there are 2",
+    );
+    expect(fake.engine.splices).toHaveLength(0);
+    act(() => inputOf(grid, "AESEQ row 2").focus());
+    paste(inputOf(grid, "AESEQ row 2"), "7\n8\n");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows).toEqual([
+      ["01-701-1015", "HEADACHE", "1"],
+      ["01-701-1016", ".", "7"],
+      [".", ".", "8"],
+    ]);
+  });
+
+  it("16: quoted TSV fields keep their tabs and doubled quotes", async () => {
+    const { grid } = await openGrid();
+    act(() => inputOf(grid, "USUBJID row 1").focus());
+    paste(inputOf(grid, "USUBJID row 1"), '"a\tb"\tc\r\n"x""y"\tz\r\n');
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(fake.engine.splices[0].rows).toEqual([
+      ["a\tb", "c", "1"],
+      ['x"y', "z", "2"],
+    ]);
+  });
+
+  it("17, 19: a ragged block, or a cell holding a line break, is refused whole", async () => {
+    const { grid } = await openGrid();
+    act(() => inputOf(grid, "USUBJID row 1").focus());
+    paste(inputOf(grid, "USUBJID row 1"), "a\tb\r\nc\r\n");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not written: the pasted rows have 2, 1 cells — paste a rectangular block",
+    );
+    paste(inputOf(grid, "USUBJID row 1"), 'p\tq\r\nr\t"s\nt"\r\n');
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Not written: a cell cannot hold a line break (row 2, column 2)",
+      ),
+    );
+    paste(inputOf(grid, "USUBJID row 1"), '"s\r\nt"');
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Not written: a cell cannot hold a line break (row 1, column 1)",
+      ),
+    );
+    expect(fake.engine.splices).toHaveLength(0);
+    // refused whole: nothing started, the cell still navigates
+    expect(inputOf(grid, "USUBJID row 1")).toHaveFocus();
+    expect(cellOf(grid, "USUBJID row 1").closest("td")).toHaveAttribute("data-editing", "false");
+  });
+
+  it("18, 19b, 21: a one-cell clipboard starts an edit with the parsed value; plain text keeps the first line", async () => {
+    const { user, grid } = await openGrid();
+    act(() => inputOf(grid, "AETERM row 1").focus());
+    paste(inputOf(grid, "AETERM row 1"), "value\r\n"); // Excel's single-cell copy
+    expectEditing(grid, "AETERM row 1");
+    expect(inputOf(grid, "AETERM row 1")).toHaveValue("value");
+    await user.keyboard("{Escape}");
+    paste(inputOf(grid, "AETERM row 1"), '"a""b"\r\n'); // a quoted single cell
+    expect(inputOf(grid, "AETERM row 1")).toHaveValue('a"b');
+    await user.keyboard("{Escape}");
+    paste(inputOf(grid, "AETERM row 1"), '"unterminated\nsecond line'); // not a block: plain text
+    expect(inputOf(grid, "AETERM row 1")).toHaveValue('"unterminated');
+    await user.keyboard("{Escape}");
+    expect(fake.engine.splices).toHaveLength(0);
+    // blocked: a paste starts nothing
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    await user.keyboard("{ArrowRight}{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    paste(inputOf(grid, "AESEQ row 1"), "Z");
+    paste(inputOf(grid, "AESEQ row 1"), "Z\tY\r\nX\tW");
+    expect(inputOf(grid, "AESEQ row 1").closest("td")).toHaveAttribute("data-editing", "false");
+    held.release();
+    await settled();
+    expect(fake.engine.splices).toHaveLength(1);
+  });
+
+  it("20: an accepted clear or paste clears a refusal before its splice; a splice's success clears it too", async () => {
+    const { user, grid } = await openGrid();
+    act(() => inputOf(grid, "USUBJID row 1").focus());
+    paste(inputOf(grid, "USUBJID row 1"), "a\tb\r\nc\r\n");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    const held = gate();
+    fake.engine.holdSplice = held.promise;
+    await user.keyboard("{Delete}");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(1));
+    expect(screen.queryByRole("alert")).toBeNull(); // cleared before the splice answered
+    held.release();
+    await settled();
+    paste(inputOf(gridAE(), "USUBJID row 1"), "a\tb\tc\td");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    paste(inputOf(gridAE(), "USUBJID row 1"), "k\tl");
+    await waitFor(() => expect(fake.engine.splices).toHaveLength(2));
+    await settled();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

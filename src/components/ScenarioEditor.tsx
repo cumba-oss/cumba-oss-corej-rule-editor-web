@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   ActionIcon,
   Autocomplete,
@@ -28,6 +28,7 @@ import {
   writeExpectations,
   type Expectations,
 } from "../engine/cdt";
+import { parseTsv, writeTsv } from "../engine/tsv";
 import type { Tab } from "../state/tabs";
 import { CodeEditor } from "./CodeEditor";
 
@@ -188,6 +189,7 @@ export function ScenarioEditor({ tab, onChange, onSave, analysis, directives }: 
           blocked={splicing || !fresh}
           analysis={analysis}
           onSplice={(d, i) => (parsed ? splice(d, parsed.forContent, i) : Promise.resolve())}
+          onRefused={setSpliceError}
         />
       )}
       <Modal
@@ -332,6 +334,8 @@ function ExpectationsForm({
             onChange={(ev) => editDraft(ev.currentTarget.value)}
             onBlur={commitDraft}
             onKeyDown={(ev) => {
+              // an IME's Enter / Escape confirm or cancel a candidate, not the line (KL-C5)
+              if (isComposing(ev)) return;
               if (ev.key === "Enter") commitDraft();
               if (ev.key === "Escape") editDraft(null);
             }}
@@ -358,12 +362,15 @@ function GridView({
   blocked,
   analysis,
   onSplice,
+  onRefused,
 }: {
   parsed: ParsedT | null;
   /** A splice is in flight or the parse is of older text: shown, dimmed, read-only. */
   blocked: boolean;
   analysis: AnalysisT | null;
   onSplice: (d: DatasetT, index: number) => Promise<void>;
+  /** A grid refusal for the `Not written:` line; `null` clears it (KL-C11). */
+  onRefused: (message: string | null) => void;
 }) {
   // sub-tabs by POSITION: a scenario may hold two blocks of one name
   const [active, setActive] = useState<string | null>(null);
@@ -418,6 +425,7 @@ function GridView({
               blocked={blocked}
               analysis={analysis}
               onSplice={(next) => onSplice(next, i)}
+              onRefused={onRefused}
             />
           </ScrollArea>
         </Tabs.Panel>
@@ -447,19 +455,56 @@ function isPrintable(e: React.KeyboardEvent): boolean {
 }
 
 /**
+ * A keystroke that belongs to an IME composition (PLAN-rule-editor-keyboard-ledger KL-C5): the
+ * event's own flag, or Chromium / Firefox's `Process` key / `keyCode` 229 — which Safari also sends
+ * for the Enter that ends a composition, after `compositionend`. Such a key is the IME's: it never
+ * commits, moves or drops an edit.
+ */
+function isComposing(e: React.KeyboardEvent): boolean {
+  return e.nativeEvent.isComposing || e.key === "Process" || e.keyCode === 229;
+}
+
+/**
  * One dataset block as a grid with the spreadsheet / `JTable` keyboard model of
- * PLAN-feature-rule-editor-extras RX2 (calls C5, C6, C8, and the review fold RV-O12-M-B). The grid
- * has one active cell, which holds the roving `tabIndex` — a data cell's `<td>` (`role="gridcell"`)
- * or, in column 0, the row's remove button — so Tab into the grid lands on it (the column
- * headers' remove buttons stay Tab stops of their own). In navigation mode the arrows move it
- * (clamped), Tab / Shift+Tab walk the data cells and wrap at the row ends (skipping column 0,
- * which ← still reaches; leaving the grid past the last / first data cell), Home / End go to the
- * row's first data cell / last cell, Enter or F2 start an edit with the caret at the end, and a
- * printable key or a paste starts one that replaces the content. In edit mode the input has the
- * focus: ← → move the caret, ↑ ↓ / Tab / Enter commit and move, Escape drops the edit and returns
- * the focus to the cell (review 10). Column 0 is the row-header cell: Enter or Space removes the
- * row (never on a key's auto-repeat), and a printable key or a paste there edits column 1. A click
- * still focuses the input and starts an edit.
+ * PLAN-feature-rule-editor-extras RX2 (calls C5, C6, C8, and the review fold RV-O12-M-B), extended
+ * by PLAN-rule-editor-keyboard-ledger (KL-C2…KL-C11). The grid has one active cell, which holds the
+ * roving `tabIndex` — a data cell's input or, in column 0, the row's remove button — so Tab into
+ * the grid lands on it (the column headers' remove buttons stay Tab stops of their own).
+ *
+ * The data cell's input holds the focus in both modes (KL-C4 design B: an IME composition needs an
+ * editable target, and the owner's probe of a focused `<td>` was not in); the mode comes from the
+ * edit state, never from the focused element (`data-editing` on the gridcell). In navigation mode
+ * the input's whole value is selected; focusing it starts no edit and leaving it commits nothing.
+ * The arrows move the active cell (clamped), Tab / Shift+Tab walk the data cells and wrap at the
+ * row ends (skipping column 0, which ← still reaches; leaving the grid past the last / first data
+ * cell), Home / End go to the row's first data cell / last cell (with Ctrl or Meta: the grid's
+ * first data cell / last cell), Delete or Backspace clear the cell to the missing sentinel `.` (one
+ * splice, never on column 0), Enter or F2 start an edit with the caret at the end, and a printable
+ * key, a paste or an IME composition (`compositionstart`) starts one that replaces the content; an
+ * IME keystroke on column 0 moves the focus to column 1's input inside the keydown. A click starts
+ * an edit with the cell's text. In edit mode ← → move the caret, ↑ ↓ / Tab / Enter commit and move,
+ * Escape drops the edit and returns to navigation mode on the cell (review 10); a key that belongs
+ * to an IME composition (`isComposing`, `Process`, `keyCode` 229) is left to the IME — it picks a
+ * candidate, it never commits, moves or drops the edit (KL-C5). Column 0 is the row-header cell:
+ * Enter or Space removes the row (never on a key's auto-repeat), and a printable key or a paste
+ * there edits column 1.
+ *
+ * A range (KL-C9, owner KL-Q1 (c)) is the rectangle from an anchor to the active cell over the data
+ * columns: Shift with an arrow, Home / End or Ctrl/Meta+Home / End extends it (never into column
+ * 0), Shift+click extends it to the clicked cell without starting an edit, Ctrl/Meta+A selects
+ * every data cell; any other move, Tab, Enter, a plain click, an edit or Escape collapses it to
+ * the active cell. It is `aria-selected` on the gridcells of a multi-selectable grid, tinted, and
+ * survives a splice clamped like the active cell. Delete / Backspace clear the whole range.
+ *
+ * Copy and paste speak spreadsheet TSV (`../engine/tsv`, KL-C6 / KL-C7 / KL-C10). Ctrl/Meta+C in
+ * navigation mode copies the range (else the active cell; column 0: the row's data cells) from
+ * the keydown — the async clipboard API in a secure context, else a hidden textarea and
+ * `execCommand("copy")` — and the browser's own copy event gets the same text. A paste of one cell
+ * starts an edit with its parsed value; a block is written from the range's top-left (else the
+ * active cell) in one splice, rows past the end appended, or refused as a whole on the editor's
+ * `Not written:` line (`onRefused`, KL-C11): wider than the columns from the anchor, ragged, or a
+ * cell holding a line break. The clipboard's size governs (no fill-down); the pasted block becomes
+ * the selection. Edit mode keeps the input's own copy and paste.
  *
  * While the grid is blocked (a splice in flight or a stale parse) the active cell still moves but
  * no edit starts and nothing removes a row (C6): the status line already says why, and nothing
@@ -474,23 +519,36 @@ function DatasetGrid({
   blocked,
   analysis,
   onSplice,
+  onRefused,
 }: {
   dataset: DatasetT;
   blocked: boolean;
   analysis: AnalysisT | null;
   onSplice: (d: DatasetT) => Promise<void>;
+  /**
+   * A paste refused as a whole, for the editor's one `Not written:` line (KL-C11); `null` clears
+   * it when the next paste or clear is accepted, before its splice starts.
+   */
+  onRefused: (message: string | null) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [active, setActive] = useState<GridPos>({ row: 0, col: 1 });
+  /**
+   * The range's fixed end (KL-C9): the selection is the rectangle from `anchor` to the active cell
+   * over the data columns; `null` = the active cell alone.
+   */
+  const [anchor, setAnchor] = useState<GridPos | null>(null);
   const [edit, setEdit] = useState<GridEdit | null>(null);
   const editRef = useRef<GridEdit | null>(null);
-  /** Where the focus goes after the next render: the active cell itself or its input. */
+  /**
+   * Where the focus goes after the next render: the active cell in navigation mode (its input with
+   * the whole value selected, or column 0's button) or its input in edit mode (caret at the end).
+   */
   const focusNext = useRef<"cell" | "input" | null>(null);
   /** Whether the focus was inside this grid (so a clamp after a re-parse may take it back). */
   const hadFocus = useRef(false);
-  /** The focusable element of each cell: a data cell's `<td>`, column 0's remove button. */
+  /** The focusable element of each cell: a data cell's input, column 0's remove button. */
   const cellRefs = useRef(new Map<string, HTMLElement>());
-  const inputRefs = useRef(new Map<string, HTMLInputElement>());
   const missingId = useId();
   const columns = dataset.columns ?? [];
   const rows = dataset.rows ?? [];
@@ -501,32 +559,57 @@ function DatasetGrid({
     row: Math.max(0, Math.min(active.row, rows.length - 1)),
     col: Math.max(0, Math.min(active.col, lastCol)),
   };
+  // the anchor, clamped the same way (a range survives a splice, shrunk to the grid) — never in
+  // column 0 (a range covers data cells only)
+  const anc: GridPos | null =
+    anchor === null
+      ? null
+      : {
+          row: Math.max(0, Math.min(anchor.row, rows.length - 1)),
+          col: Math.max(1, Math.min(anchor.col, lastCol)),
+        };
+  /** The selected rectangle (data columns `c0…c1`), or `null`: column 0 active, an empty grid. */
+  const sel =
+    at.col < 1 || rows.length === 0
+      ? null
+      : {
+          r0: Math.min(at.row, anc?.row ?? at.row),
+          r1: Math.max(at.row, anc?.row ?? at.row),
+          c0: Math.min(at.col, anc?.col ?? at.col),
+          c1: Math.max(at.col, anc?.col ?? at.col),
+        };
+  const inSel = (r: number, c: number) =>
+    sel !== null && r >= sel.r0 && r <= sel.r1 && c >= sel.c0 && c <= sel.c1;
 
   const setEditing = (e: GridEdit | null) => {
     editRef.current = e;
     setEdit(e);
   };
 
+  /**
+   * Focus cell `p` now. Navigation mode selects a data input's whole value (KL-C4 design B: a
+   * composition the browser starts there replaces the cell, as a printable key does); edit mode
+   * puts the caret at the end.
+   */
+  const focusCell = (p: GridPos, mode: "cell" | "input") => {
+    const el = cellRefs.current.get(key(p));
+    if (!el) return;
+    el.focus();
+    if (el instanceof HTMLInputElement) {
+      if (mode === "cell") el.select();
+      else el.setSelectionRange(el.value.length, el.value.length);
+    }
+  };
+
   useEffect(() => {
     const target = focusNext.current;
     if (target === null) {
       // a re-parse removed the focused cell: the focus fell to the body; give it back
-      if (hadFocus.current && document.activeElement === document.body) {
-        cellRefs.current.get(key(at))?.focus();
-      }
+      if (hadFocus.current && document.activeElement === document.body) focusCell(at, "cell");
       return;
     }
     focusNext.current = null;
-    if (target === "input") {
-      const input = inputRefs.current.get(key(at));
-      if (input) {
-        input.focus();
-        const end = input.value.length;
-        input.setSelectionRange(end, end);
-      }
-    } else {
-      cellRefs.current.get(key(at))?.focus();
-    }
+    focusCell(at, target);
   });
 
   const commitCell = (r: number, c: number, text: string) => {
@@ -534,6 +617,26 @@ function DatasetGrid({
     const next = rows.map((row, i) =>
       i === r ? row.map((cell, j) => (j === c ? text : cell)) : row,
     );
+    void onSplice({ ...dataset, rows: next });
+  };
+  /**
+   * Clear the data cells of rows `r0…r1`, columns `c0…c1` (1-based data columns) to the missing
+   * sentinel `.` — one splice (KL-C3); nothing while blocked (C6) or when every cell is already `.`.
+   */
+  const clearCells = (r0: number, r1: number, c0: number, c1: number) => {
+    if (blocked || c0 < 1) return;
+    let changed = false;
+    const next = rows.map((row, i) =>
+      i < r0 || i > r1
+        ? row
+        : row.map((cell, j) => {
+            if (j + 1 < c0 || j + 1 > c1 || cell === ".") return cell;
+            changed = true;
+            return ".";
+          }),
+    );
+    if (!changed) return;
+    onRefused(null);
     void onSplice({ ...dataset, rows: next });
   };
   const addRow = () => void onSplice({ ...dataset, rows: [...rows, columns.map(() => ".")] });
@@ -554,11 +657,18 @@ function DatasetGrid({
     });
   };
 
-  /** Make `p` (clamped) the active cell and focus it (navigation mode). */
-  const moveTo = (p: GridPos) => {
+  /**
+   * Make `p` (clamped) the active cell and focus it (navigation mode). `extend` (Shift) keeps the
+   * range's anchor — set to the active cell when there is none — and never reaches column 0;
+   * any other move collapses the range (KL-C9).
+   */
+  const moveTo = (p: GridPos, extend = false) => {
+    const fromData = at.col >= 1 && rows.length > 0;
+    if (extend && fromData) setAnchor(anc ?? at);
+    else setAnchor(null);
     setActive({
       row: Math.max(0, Math.min(p.row, rows.length - 1)),
-      col: Math.max(0, Math.min(p.col, lastCol)),
+      col: Math.max(extend && fromData ? 1 : 0, Math.min(p.col, lastCol)),
     });
     focusNext.current = "cell";
   };
@@ -582,6 +692,7 @@ function DatasetGrid({
   /** Start an edit of data cell `p` with `text` (C6: never while the grid is blocked). */
   const beginEdit = (p: GridPos, text: string) => {
     if (blocked || p.col < 1 || p.col > lastCol) return;
+    setAnchor(null);
     setActive(p);
     setEditing({ ...p, text });
     focusNext.current = "input";
@@ -594,33 +705,76 @@ function DatasetGrid({
     commitCell(e.row, e.col - 1, e.text);
   };
 
+  /**
+   * A key in navigation mode — on a data cell's input (not editing) or on column 0's button. The
+   * mode comes from the edit state, never from the focused element (KL-C4 design B).
+   */
   const onCellKeyDown = (ev: React.KeyboardEvent<HTMLElement>, p: GridPos) => {
-    if (ev.target !== ev.currentTarget) return; // the input's own keys (edit mode)
+    if (isComposing(ev)) {
+      // an IME keystroke: never prevented, so the composition starts in the focused input; on
+      // column 0 the focus moves to column 1's input NOW, inside the keydown, for it to land there
+      if (p.col === 0 && !blocked && lastCol >= 1) {
+        const q = { row: p.row, col: 1 };
+        setActive(q);
+        focusCell(q, "cell");
+      }
+      return;
+    }
     const cellText = p.col >= 1 ? (rows[p.row]?.[p.col - 1] ?? "") : "";
+    const shift = ev.shiftKey;
+    const mod = (ev.ctrlKey || ev.metaKey) && !ev.altKey;
+    if (mod && (ev.key === "a" || ev.key === "A")) {
+      // Ctrl / Meta+A: every data cell (KL-C9)
+      ev.preventDefault();
+      if (rows.length > 0 && lastCol >= 1) {
+        setAnchor({ row: 0, col: 1 });
+        setActive({ row: rows.length - 1, col: lastCol });
+        focusNext.current = "cell";
+      }
+      return;
+    }
+    if (mod && (ev.key === "c" || ev.key === "C")) {
+      // Ctrl / Meta+C: the selection as TSV, from the keydown (KL-C6: deterministic in every
+      // browser, where a copy event at the focused cell is not)
+      ev.preventDefault();
+      copyText(selectionTsv());
+      return;
+    }
     switch (ev.key) {
       case "ArrowUp":
         ev.preventDefault();
-        moveTo({ row: p.row - 1, col: p.col });
+        moveTo({ row: p.row - 1, col: p.col }, shift);
         return;
       case "ArrowDown":
         ev.preventDefault();
-        moveTo({ row: p.row + 1, col: p.col });
+        moveTo({ row: p.row + 1, col: p.col }, shift);
         return;
       case "ArrowLeft":
         ev.preventDefault();
-        moveTo({ row: p.row, col: p.col - 1 });
+        moveTo({ row: p.row, col: p.col - 1 }, shift);
         return;
       case "ArrowRight":
         ev.preventDefault();
-        moveTo({ row: p.row, col: p.col + 1 });
+        moveTo({ row: p.row, col: p.col + 1 }, shift);
         return;
       case "Home":
         ev.preventDefault();
-        moveTo({ row: p.row, col: 1 });
+        // Ctrl / Meta: the grid's first data cell (KL-C2), else the row's; Shift extends
+        moveTo({ row: ev.ctrlKey || ev.metaKey ? 0 : p.row, col: 1 }, shift);
         return;
       case "End":
         ev.preventDefault();
-        moveTo({ row: p.row, col: lastCol });
+        moveTo({ row: ev.ctrlKey || ev.metaKey ? rows.length - 1 : p.row, col: lastCol }, shift);
+        return;
+      case "Delete":
+      case "Backspace":
+        // clear the cell or the range to the missing sentinel, staying in navigation mode;
+        // column 0 never (KL-C3)
+        ev.preventDefault();
+        if (sel !== null) clearCells(sel.r0, sel.r1, sel.c0, sel.c1);
+        return;
+      case "Escape":
+        setAnchor(null); // collapse the range (KL-C9)
         return;
       case "Tab": {
         const next = step(p, ev.shiftKey ? -1 : 1);
@@ -653,15 +807,114 @@ function DatasetGrid({
     }
   };
 
-  /** A paste in navigation mode starts an edit with the pasted text (column 0: column 1's). */
-  const onCellPaste = (ev: React.ClipboardEvent<HTMLElement>, p: GridPos) => {
-    if (ev.target !== ev.currentTarget) return; // a paste into the input edits as usual
+  /**
+   * The selection as spreadsheet TSV (KL-C6, KL-C10): the range, or the active cell's field text
+   * (its `.cdt` encoding, so a paste back round-trips); column 0 active: the row's data cells.
+   */
+  const selectionTsv = (): string => {
+    if (sel === null) return writeTsv([rows[at.row] ?? []]);
+    return writeTsv(rows.slice(sel.r0, sel.r1 + 1).map((row) => row.slice(sel.c0 - 1, sel.c1)));
+  };
+
+  /**
+   * Put `text` on the clipboard from inside the key handler: the async clipboard API where the
+   * page is a secure context (a write under user activation needs no permission), else a hidden,
+   * selected textarea and `execCommand("copy")` — after which the focus goes back to the active
+   * cell, which the textarea took (CL-RK-10).
+   */
+  const copyText = (text: string) => {
+    const byCommand = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand("copy"); // the only synchronous copy where the async API is absent
+      } finally {
+        ta.remove();
+        focusCell(at, "cell");
+      }
+    };
+    if (window.isSecureContext && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(byCommand);
+    } else {
+      byCommand();
+    }
+  };
+
+  /** The browser's own copy (its Edit menu) in navigation mode: the same TSV (KL-C6). */
+  const onCellCopy = (ev: React.ClipboardEvent<HTMLElement>) => {
     ev.preventDefault();
-    const text = ev.clipboardData.getData("text/plain").replace(/\r?\n[\s\S]*$/, "");
-    beginEdit(p.col === 0 ? { row: p.row, col: 1 } : p, text);
+    ev.clipboardData.setData("text/plain", selectionTsv());
+  };
+
+  /**
+   * A paste in navigation mode (KL-C7, KL-C10): a block of several cells is written from the
+   * range's top-left (else the active data cell; column 0: column 1) in ONE splice, or refused as
+   * a whole through `onRefused` — never partially. One cell starts an edit with its parsed value;
+   * text that is not a block (an unterminated quote) starts one with its first line, as before.
+   */
+  const onCellPaste = (ev: React.ClipboardEvent<HTMLElement>, p: GridPos) => {
+    ev.preventDefault();
+    if (blocked) return; // C6
+    const raw = ev.clipboardData.getData("text/plain");
+    const from: GridPos =
+      sel !== null ? { row: sel.r0, col: sel.c0 } : { row: p.row, col: Math.max(1, p.col) };
+    const block = parseTsv(raw);
+    if (block === null) {
+      onRefused(null);
+      beginEdit(from, raw.replace(/\r?\n[\s\S]*$/, ""));
+      return;
+    }
+    const widths = block.map((row) => row.length);
+    if (widths.some((w) => w !== widths[0])) {
+      onRefused(`the pasted rows have ${widths.join(", ")} cells — paste a rectangular block`);
+      return;
+    }
+    for (let i = 0; i < block.length; i++) {
+      const j = block[i].findIndex((cell) => /[\r\n]/.test(cell));
+      if (j >= 0) {
+        onRefused(`a cell cannot hold a line break (row ${i + 1}, column ${j + 1})`);
+        return;
+      }
+    }
+    if (block.length === 1 && widths[0] === 1) {
+      onRefused(null);
+      beginEdit(from, block[0][0]);
+      return;
+    }
+    const room = lastCol - from.col + 1;
+    if (widths[0] > room) {
+      onRefused(
+        `the pasted block is ${widths[0]} columns wide; from ${columns[from.col - 1]?.name ?? from.col} there are ${room}`,
+      );
+      return;
+    }
+    // rows past the end are appended, their cells outside the pasted columns missing (F4)
+    const next = rows.map((row) => [...row]);
+    for (let i = 0; i < block.length; i++) {
+      const r = from.row + i;
+      if (r >= next.length) next.push(columns.map(() => "."));
+      block[i].forEach((cell, j) => {
+        next[r][from.col - 1 + j] = cell;
+      });
+    }
+    // the pasted block becomes the selection; the active cell stays at its top-left
+    setAnchor({ row: from.row + block.length - 1, col: from.col + widths[0] - 1 });
+    setActive(from);
+    focusNext.current = "cell";
+    onRefused(null);
+    const same =
+      next.length === rows.length && next.every((row, i) => row.every((c, j) => c === rows[i][j]));
+    if (!same) void onSplice({ ...dataset, rows: next });
   };
 
   const onInputKeyDown = (ev: React.KeyboardEvent<HTMLInputElement>, p: GridPos) => {
+    if (isComposing(ev)) return; // the IME's Enter / Escape / arrows (KL-C5)
     const move = (to: GridPos | null) => {
       ev.preventDefault();
       commitEdit();
@@ -696,6 +949,10 @@ function DatasetGrid({
     }
   };
 
+  /** The edit in progress is cell `p`'s (edit mode); otherwise `p` is in navigation mode. */
+  const isEditing = (p: GridPos) =>
+    editRef.current !== null && editRef.current.row === p.row && editRef.current.col === p.col;
+
   const refFor = (p: GridPos) => (el: HTMLElement | null) => {
     if (el) cellRefs.current.set(key(p), el);
     else cellRefs.current.delete(key(p));
@@ -724,6 +981,7 @@ function DatasetGrid({
       <VisuallyHidden id={missingId}>missing value</VisuallyHidden>
       <Table
         role="grid"
+        aria-multiselectable="true"
         withColumnBorders
         withTableBorder
         verticalSpacing={0}
@@ -815,6 +1073,7 @@ function DatasetGrid({
                       onCellKeyDown(e, header)
                     }
                     onPaste={(e: React.ClipboardEvent<HTMLButtonElement>) => onCellPaste(e, header)}
+                    onCopy={onCellCopy}
                     onFocus={() => setActive(header)}
                   >
                     ×
@@ -829,39 +1088,63 @@ function DatasetGrid({
                       key={c}
                       p={0}
                       role="gridcell"
-                      tabIndex={isActive ? 0 : -1}
-                      ref={refFor(p)}
-                      onKeyDown={(e: React.KeyboardEvent<HTMLTableCellElement>) =>
-                        onCellKeyDown(e, p)
-                      }
-                      onPaste={(e: React.ClipboardEvent<HTMLTableCellElement>) => onCellPaste(e, p)}
-                      onFocus={(e: React.FocusEvent<HTMLTableCellElement>) => {
-                        if (e.target === e.currentTarget) setActive(p);
-                      }}
+                      data-editing={editing}
+                      aria-selected={inSel(r, c + 1)}
                     >
                       <Cell
                         shown={editing ? edit.text : cell}
                         label={`${columns[c]?.name ?? c} row ${r + 1}`}
                         missingId={missingId}
                         blocked={blocked}
-                        inputRef={(el) => {
-                          if (el) inputRefs.current.set(key(p), el);
-                          else inputRefs.current.delete(key(p));
-                        }}
-                        onFocus={() => {
+                        active={isActive}
+                        navigating={isActive && !editing}
+                        inRange={anc !== null && inSel(r, c + 1)}
+                        inputRef={refFor(p)}
+                        onFocus={() => setActive(p)}
+                        onMouseDown={(e) => {
+                          if (!e.shiftKey) {
+                            setAnchor(null); // a plain click collapses the range
+                            return;
+                          }
+                          // Shift+click extends the range to this cell: the input must not take
+                          // the focus by the browser's default and the click starts no edit
+                          e.preventDefault();
+                          if (isEditing(p)) return;
+                          setAnchor(at.col >= 1 ? (anc ?? at) : null);
                           setActive(p);
-                          // a click starts an edit, as before; the keyboard's own start is kept
-                          if (!editing && !blocked) setEditing({ ...p, text: cell });
+                          focusNext.current = "cell";
+                        }}
+                        onClick={(e) => {
+                          // a plain click starts an edit with the cell's text (C5)
+                          if (e.shiftKey || isEditing(p) || blocked) return;
+                          setActive(p);
+                          setEditing({ ...p, text: cell });
+                        }}
+                        onCompositionStart={() => {
+                          // an IME starts an edit here; the input's value is NOT written mid-
+                          // composition (that aborts the IME) — the text arrives through onType
+                          if (!isEditing(p) && !blocked) {
+                            setActive(p);
+                            setEditing({ ...p, text: cell });
+                          }
                         }}
                         onType={(t) => {
                           if (blocked) return;
+                          setActive(p);
                           setEditing({ ...p, text: t });
                         }}
                         onBlur={() => {
-                          if (editRef.current?.row === r && editRef.current.col === c + 1)
-                            commitEdit();
+                          if (isEditing(p)) commitEdit(); // navigation mode commits nothing
                         }}
-                        onKeyDown={(e) => onInputKeyDown(e, p)}
+                        onKeyDown={(e) =>
+                          isEditing(p) ? onInputKeyDown(e, p) : onCellKeyDown(e, p)
+                        }
+                        onPaste={(e) => {
+                          if (!isEditing(p)) onCellPaste(e, p); // edit mode: the input's own
+                        }}
+                        onCopy={(e) => {
+                          if (!isEditing(p)) onCellCopy(e); // edit mode: the input's own
+                        }}
                       />
                     </Table.Td>
                   );
@@ -885,32 +1168,55 @@ function DatasetGrid({
 /**
  * One cell's input: the raw field text, a missing sentinel shown distinctly (dimmed, marked, and
  * described as a missing value to a screen reader). The edit itself is the grid's
- * ({@link DatasetGrid}); the input is out of the Tab order (the cell's `<td>` holds it) and
- * read-only while the grid is blocked.
+ * ({@link DatasetGrid}). Under KL-C4 design B the input is also the cell's focus in navigation
+ * mode: the active cell's input holds the roving `tabIndex` (one Tab stop for the grid's cells),
+ * and while it navigates its whole value stays selected — re-selected when a splice changes the
+ * value under the focus — so a composition the browser starts there replaces the cell. Read-only
+ * while the grid is blocked.
  */
 function Cell({
   shown,
   label,
   missingId,
   blocked,
+  active,
+  navigating,
+  inRange,
   inputRef,
   onFocus,
+  onMouseDown,
+  onClick,
+  onCompositionStart,
   onType,
   onBlur,
   onKeyDown,
+  onPaste,
+  onCopy,
 }: {
   shown: string;
   label: string;
   missingId: string;
   blocked: boolean;
+  /** The grid's active cell: it holds the roving `tabIndex`. */
+  active: boolean;
+  /** The active cell in navigation mode: its whole value is kept selected while it has the focus. */
+  navigating: boolean;
+  /** Inside a selected range of more than the active cell (KL-C9): shown with the theme's tint. */
+  inRange: boolean;
   inputRef: (el: HTMLInputElement | null) => void;
   onFocus: () => void;
+  onMouseDown: (e: React.MouseEvent<HTMLInputElement>) => void;
+  onClick: (e: React.MouseEvent<HTMLInputElement>) => void;
+  onCompositionStart: () => void;
   onType: (t: string) => void;
   onBlur: () => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  onPaste: (e: React.ClipboardEvent<HTMLInputElement>) => void;
+  onCopy: (e: React.ClipboardEvent<HTMLInputElement>) => void;
 }) {
   const missing = isMissing(shown);
   const own = useRef<HTMLInputElement | null>(null);
+  const [focused, setFocused] = useState(false);
   // Mantine's TextInput owns aria-describedby (its description / error ids) and drops a passed
   // one, so the missing-value description is set on the element itself
   useEffect(() => {
@@ -919,6 +1225,12 @@ function Cell({
     if (missing) el.setAttribute("aria-describedby", missingId);
     else el.removeAttribute("aria-describedby");
   }, [missing, missingId]);
+  // navigation mode keeps the whole value selected, also when a splice rewrote it under the focus
+  // (writing an input's value collapses its selection to the end)
+  useLayoutEffect(() => {
+    const el = own.current;
+    if (el && navigating && document.activeElement === el) el.select();
+  }, [navigating, shown]);
   return (
     <TextInput
       ref={(el) => {
@@ -927,21 +1239,34 @@ function Cell({
       }}
       size="xs"
       variant="unstyled"
-      tabIndex={-1}
+      tabIndex={active ? 0 : -1}
       aria-label={label}
       title={missing ? `missing (${shown})` : undefined}
       value={shown}
       readOnly={blocked}
-      onFocus={onFocus}
+      onFocus={() => {
+        setFocused(true);
+        onFocus();
+      }}
+      onMouseDown={onMouseDown}
+      onClick={onClick}
+      onCompositionStart={onCompositionStart}
       onChange={(e) => onType(e.currentTarget.value)}
-      onBlur={onBlur}
+      onBlur={() => {
+        setFocused(false);
+        onBlur();
+      }}
       onKeyDown={onKeyDown}
+      onPaste={onPaste}
+      onCopy={onCopy}
       styles={{
         input: {
           fontFamily: "var(--mantine-font-family-monospace)",
           paddingLeft: 6,
           minHeight: 24,
           height: 24,
+          // the focused cell is marked: the input, not the <td>, holds the focus (KL-C4 design B)
+          ...(focused ? { boxShadow: "inset 0 0 0 2px var(--mantine-primary-color-filled)" } : {}),
           ...(missing
             ? {
                 color: "var(--mantine-color-dimmed)",
@@ -949,6 +1274,9 @@ function Cell({
                 background: "var(--mantine-color-default-hover)",
               }
             : {}),
+          // a selected range: the theme's light primary tint (aria-selected carries the state, so
+          // the selection is not colour-only)
+          ...(inRange ? { background: "var(--mantine-primary-color-light)" } : {}),
         },
       }}
     />
