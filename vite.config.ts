@@ -53,6 +53,10 @@ export default defineConfig({
     },
     globals: true,
     setupFiles: "src/test/setup.ts",
+    // Headroom for the grid's keyboard suites (10-30 user-event steps and 1-3 splice round trips
+    // per test) on a loaded runner; no test asserts a duration (PLAN-rule-editor-keyboard-ledger
+    // review RV-P22 M2). Testing Library's waitFor / findBy timeout is raised in src/test/setup.ts.
+    testTimeout: 15000,
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov"],

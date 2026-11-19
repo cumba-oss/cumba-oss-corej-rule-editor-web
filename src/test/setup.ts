@@ -4,6 +4,11 @@ import { server } from "./server";
 import { fake } from "./handlers";
 import { notifications } from "@mantine/notifications";
 import { resetCsrf } from "../api/client";
+import { configure } from "@testing-library/react";
+
+// waitFor / findBy wait 3 s instead of 1 s: a loaded runner (CI, a busy sandbox) stretches the
+// splice round trips of the grid suites past 1 s without anything being wrong (RV-P22 M2)
+configure({ asyncUtilTimeout: 3000 });
 
 // jsdom does not implement matchMedia; Mantine's color-scheme + responsive
 // hooks call it on mount. Provide an inert stub so components render.
