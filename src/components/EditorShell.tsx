@@ -7,6 +7,7 @@ import type {
   ChangedFileT,
   DiagnosticT,
   ExplorerTreeT,
+  RefKindT,
   ServiceInfoT,
   SessionInfoT,
   StatusT,
@@ -56,6 +57,7 @@ import {
   LeaveDialog,
   PushNowDialog,
   ReauthDialog,
+  WorkspaceEvictedDialog,
   type CommitPushOutcome,
 } from "./Dialogs";
 import { EditorTabs } from "./EditorTabs";
@@ -63,6 +65,7 @@ import { Explorer } from "./Explorer";
 import { Header } from "./Header";
 import { NewRuleDialog } from "./NewRuleDialog";
 import { SearchDialog } from "./SearchDialog";
+import { WorkspaceNoticeBanner } from "./WorkspaceNotice";
 
 interface Props {
   info: ServiceInfoT | null;
@@ -87,6 +90,18 @@ function notifyProblem(title: string, problem: ProblemError): void {
   notifications.show({ color: "red", title, message: `${problem.detail} (${problem.code})` });
 }
 
+/** The id of the one "Preparing your workspace…" notification (shown, then hidden, by a save). */
+const PREPARING = "preparing-workspace";
+
+/**
+ * The forge refused this session's token when the server asked again (it re-checks read access
+ * with the user's own token): the server ended the session, so the answer is `401 FORGE_REFUSED`
+ * — not an expired session to re-enter a token for, but access that is gone.
+ */
+function forgeRefused(problem: ProblemError): boolean {
+  return problem.status === 401 && problem.code === "FORGE_REFUSED";
+}
+
 interface DirtyTree {
   files: ChangedFileT[];
   retry: () => Promise<boolean>;
@@ -103,6 +118,12 @@ interface Leave {
  * The IDE composition of PLAN-rule-editor §5.3 and every flow of §5.2: open / edit / save,
  * Save → "Push now?", Commit + Push, branch switch with the clean-tree rule, the exit guard,
  * read-only mode (the server enforces it; the UI hides and explains), session expiry.
+ *
+ * Storage (PLAN-bugfix-rule-editor-no-storage-for-readonly): a read-only session, and an author
+ * before the first save, view a branch or tag of the shared repository — the view FOLLOWS its ref,
+ * so the Explorer reloads whenever a status read shows another head. An author's first save makes
+ * their workspace on the server ("Preparing your workspace…"); the server's refusals around it
+ * (`WORKSPACE_CAPACITY`, `WORKSPACE_EVICTED`, `TAG_VIEW`) keep the edits in the tab and say why.
  */
 export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const readOnly = session.mode !== "EDIT";
@@ -124,6 +145,8 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const [dirtyTree, setDirtyTree] = useState<DirtyTree | null>(null);
   const [leave, setLeave] = useState<Leave | null>(null);
   const [reauthRetry, setReauthRetry] = useState<(() => void) | null>(null);
+  /** The branch the removed workspace was on, while the user decides where a refused save goes. */
+  const [evictedTo, setEvictedTo] = useState<string | null>(null);
   const [closingDirty, setClosingDirty] = useState<string | null>(null);
   const [newRuleFamily, setNewRuleFamily] = useState<string | null>(null);
   const [showAuthorities, setShowAuthorities] = useState(false);
@@ -143,19 +166,53 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   /** Set when the last status read answered 401: the session expired (§5.2, review L4). */
   const sessionLost = useRef(false);
 
+  /**
+   * The forge no longer lets this session read: the server ended the session. Back to the login
+   * view, saying why — there is nothing to retry with the same token.
+   */
+  const loggedOut = useRef(onLoggedOut);
+  useEffect(() => {
+    loggedOut.current = onLoggedOut;
+  }, [onLoggedOut]);
+  // through a ref: this callback is a dependency of the status read, which must not be re-created
+  // (and the mount effect re-run) whenever the parent renders with a new handler
+  const accessLost = useCallback((problem: ProblemError): boolean => {
+    if (!forgeRefused(problem)) return false;
+    notifications.show({
+      color: "red",
+      title: "Access to the repository ended",
+      message: `${problem.detail} Log in again.`,
+      autoClose: false,
+    });
+    loggedOut.current();
+    return true;
+  }, []);
+
+  /** Where the last status read found the session (`branch` + `head`); null before the first. */
+  const seenAt = useRef<string | null>(null);
+  /** What to reload when a status read finds the session on another head (set below). */
+  const headMoved = useRef<(() => void) | null>(null);
+
   const refreshStatus = useCallback(
     (): Promise<StatusT | null> =>
       editor.status().then((r) => {
         if (r.problem) {
+          if (accessLost(r.problem)) return null;
           sessionLost.current = r.problem.status === 401;
           if (!sessionLost.current) notifyProblem("Workspace status", r.problem);
           return null;
         }
         sessionLost.current = false;
         setStatus(r.data);
+        // a view of the shared repository follows its ref: another head is other content. (A
+        // workspace's head moves only by this shell's own actions, which reload what they need.)
+        const at = `${r.data.branch ?? ""}\u0000${r.data.head ?? ""}`;
+        const moved = seenAt.current !== null && seenAt.current !== at;
+        seenAt.current = at;
+        if (moved && r.data.workspace === false) headMoved.current?.();
         return r.data;
       }),
-    [],
+    [accessLost],
   );
 
   const refreshTree = useCallback(
@@ -192,6 +249,12 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const [cacheGen, setCacheGen] = useState(0);
   const cacheKey = `${epoch}\u0000${cacheGen}`;
   const invalidateCaches = useCallback(() => setCacheGen((n) => n + 1), []);
+  useEffect(() => {
+    headMoved.current = () => {
+      void refreshTree();
+      invalidateCaches();
+    };
+  }, [refreshTree, invalidateCaches]);
   const {
     byPath: analyses,
     retry: retryAnalysis,
@@ -290,8 +353,13 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       }
       const r = await editor.readFile(path);
       if (r.problem) {
-        notifyProblem(`Open ${path}`, r.problem);
+        if (!accessLost(r.problem)) notifyProblem(`Open ${path}`, r.problem);
         return;
+      }
+      // the file came from another head than the status shows: the view's ref moved on
+      const viewed = seenAt.current;
+      if (r.data.head && viewed !== null && !viewed.endsWith(`\u0000${r.data.head}`)) {
+        void refreshStatus();
       }
       const content = r.data.content ?? "";
       dispatch({
@@ -306,7 +374,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         },
       });
     },
-    [tabs.tabs],
+    [tabs.tabs, accessLost, refreshStatus],
   );
 
   function openNewRule(family: string, id: string) {
@@ -499,14 +567,32 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         });
         return;
       }
-      const stamp = await expect();
-      if (!stamp) {
+      const at = await refreshStatus();
+      if (!at?.branch || !at.head) {
         if (sessionLost.current) setReauthRetry(() => () => void saveRef.current?.(path));
         return;
       }
+      const stamp: editor.Expect = { branch: at.branch, head: at.head };
+      // an author's first save makes their workspace on the server: it copies the repository's
+      // files once, which takes a moment — say so, once (afterwards the status names a workspace)
+      const preparing = at.workspace === false && at.refKind !== "TAG";
+      if (preparing) {
+        notifications.show({
+          id: PREPARING,
+          loading: true,
+          autoClose: false,
+          withCloseButton: false,
+          title: "Preparing your workspace…",
+          message:
+            "Your first save on this server sets up your own copy of the repository's files. Later saves are immediate.",
+        });
+      }
       const r = await editor.writeFile(path, tab.content, tab.blob, stamp);
+      if (preparing) notifications.hide(PREPARING);
       if (!r.problem) {
         dispatch({ type: "saved", path, blob: r.data.blob ?? "" });
+        // the write made the workspace again: the server dropped its notice of the removed one
+        if (session.notice) onSession({ ...session, notice: undefined });
         await refreshStatus();
         void refreshTree();
         // the suite rows show the saved scenarios' expectations, so any scenario save reloads it
@@ -519,8 +605,25 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         return;
       }
       const p = r.problem;
+      if (accessLost(p)) {
+        return;
+      }
       if (p.status === 401) {
         setReauthRetry(() => () => void saveRef.current?.(path));
+      } else if (p.code === "WORKSPACE_CAPACITY") {
+        // nothing was written: the tab stays dirty and the edits stay here
+        notifications.show({
+          color: "orange",
+          title: "No room for a new workspace",
+          message: p.detail,
+          autoClose: false,
+        });
+      } else if (p.code === "WORKSPACE_EVICTED") {
+        // the removed workspace was on another branch: the user decides where the edits go
+        setEvictedTo(typeof p.extra.branch === "string" ? p.extra.branch : stamp.branch);
+      } else if (p.code === "TAG_VIEW") {
+        notifications.show({ color: "orange", title: "Tags are read-only", message: p.detail });
+        setBranchOpen(true);
       } else if (p.code === "STALE") {
         const fresh = await editor.readFile(path);
         const gone = fresh.problem?.status === 404;
@@ -566,7 +669,9 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     [
       tabs.tabs,
       readOnly,
-      expect,
+      session,
+      onSession,
+      accessLost,
       refreshStatus,
       refreshTree,
       reloadSuite,
@@ -574,6 +679,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       setPushNowFor,
       setReauthRetry,
       setBranchOpen,
+      setEvictedTo,
     ],
   );
 
@@ -757,14 +863,57 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   );
 
   const switchBranch = useCallback(
-    async (name: string): Promise<boolean> => {
-      if (!(await guardUnsaved("Switch branch", `Discard unsaved edits and switch to ${name}`))) {
+    async (name: string, kind: RefKindT = "BRANCH"): Promise<boolean> => {
+      const title = kind === "TAG" ? "Review tag" : "Switch branch";
+      const to = kind === "TAG" ? `tag ${name}` : name;
+      if (!(await guardUnsaved(title, `Discard unsaved edits and switch to ${to}`))) {
         return false;
       }
-      return branchOp((stamp) => editor.switchBranch(name, stamp), "Switch branch");
+      return branchOp((stamp) => editor.switchBranch(name, stamp, kind), title);
     },
     [guardUnsaved, branchOp],
   );
+
+  // ---- a removed workspace (the server's notice, 409 WORKSPACE_EVICTED) ----------------------
+
+  /** Dismisses the server's notice of the removed workspace; the session keeps going where it is. */
+  const dismissNotice = useCallback(async (): Promise<boolean> => {
+    const r = await editor.dismissNotice();
+    if (r.problem) {
+      notifyProblem("Dismiss", r.problem);
+      return false;
+    }
+    onSession({ ...session, notice: undefined });
+    return true;
+  }, [session, onSession]);
+
+  /**
+   * After a refused save: continue on the branch the removed workspace was on. The open tabs
+   * move with the user ({@link carryTabs}) — the refusal exists so that no edit is lost or lands
+   * elsewhere unasked.
+   */
+  async function continueOnEvictedBranch() {
+    const branch = evictedTo;
+    setEvictedTo(null);
+    if (!branch) return;
+    await branchOp(
+      (stamp) => editor.switchBranch(branch, stamp),
+      "Workspace removed",
+      () => "carry",
+    );
+  }
+
+  /** After a refused save: stay on the current branch; the notice goes, the next save lands here. */
+  async function stayAfterEviction() {
+    setEvictedTo(null);
+    if (await dismissNotice()) {
+      notifications.show({
+        color: "green",
+        title: "Workspace removed",
+        message: "Staying on this branch — save again to keep your edits here.",
+      });
+    }
+  }
 
   /**
    * From the default branch the open tabs move with the user (PI-C1: nothing can be saved there,
@@ -921,6 +1070,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         />
       </AppShell.Navbar>
       <AppShell.Main h="100vh" style={{ display: "flex", flexDirection: "column" }}>
+        <WorkspaceNoticeBanner notice={session.notice} onDismiss={() => void dismissNotice()} />
         <EngineBanner
           engine={info?.engine}
           branchLevel={tree ? (tree.languageLevel ?? null) : undefined}
@@ -1068,6 +1218,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       <PushNowDialog
         opened={pushNowFor !== null}
         suggestedMessage={suggested}
+        retention={info?.workspaceRetention?.withWork}
         onLater={() => setPushNowFor(null)}
         onCommitPush={() => {
           setPushNowFor(null);
@@ -1077,6 +1228,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       <CommitPushDialog
         opened={commitPushOpen}
         onClose={() => setCommitPushOpen(false)}
+        retention={info?.workspaceRetention?.withWork}
         uncommitted={uncommitted}
         unpushed={unpushed}
         suggestedMessage={suggested}
@@ -1112,6 +1264,13 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         unpushed={unpushed}
         onConfirm={() => leave?.onConfirm()}
         onCancel={() => leave?.onCancel()}
+      />
+      <WorkspaceEvictedDialog
+        branch={evictedTo}
+        current={status?.branch ?? ""}
+        onContinue={() => void continueOnEvictedBranch()}
+        onStay={() => void stayAfterEviction()}
+        onCancel={() => setEvictedTo(null)}
       />
       <ReauthDialog
         opened={reauthRetry !== null}

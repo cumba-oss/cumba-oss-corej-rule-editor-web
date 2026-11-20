@@ -5,7 +5,7 @@ import { http, HttpResponse } from "msw";
 import { server } from "../test/server";
 import { renderWithProviders } from "../test/renderWithProviders";
 import type { SessionInfoT, StatusT } from "../api/types";
-import { Header, pendingCount } from "./Header";
+import { Header, modeBadge, pendingCount } from "./Header";
 
 const session: SessionInfoT = {
   id: 1,
@@ -36,6 +36,25 @@ describe("pendingCount", () => {
     expect(pendingCount(null)).toBe(0);
     expect(pendingCount(status)).toBe(3);
     expect(pendingCount({ ...status, unpushed: undefined, uncommitted: undefined })).toBe(0);
+  });
+});
+
+describe("modeBadge", () => {
+  it("says what a read-only session views, and how write access is picked up", () => {
+    const onBranch = modeBadge(true, { ...status, readOnly: true, refKind: "BRANCH" });
+    expect(onBranch.text).toBe("read-only · viewing feature/x");
+    expect(onBranch.tooltip).toContain("Log in again after you were granted write access");
+    expect(modeBadge(true, { ...status, branch: "v1.0", refKind: "TAG" }).text).toBe(
+      "read-only · viewing tag v1.0",
+    );
+    expect(modeBadge(true, null).text).toBe("read-only");
+  });
+
+  it("an author on a branch edits; on a tag the badge says the tag is read-only", () => {
+    expect(modeBadge(false, status)).toMatchObject({ text: "edit", color: "green" });
+    const onTag = modeBadge(false, { ...status, branch: "v1.0", refKind: "TAG" });
+    expect(onTag.text).toBe("edit · viewing tag v1.0");
+    expect(onTag.tooltip).toBe("Tags are read-only. Create a branch to change this content.");
   });
 });
 
@@ -80,11 +99,33 @@ describe("Header", () => {
         onLogout={vi.fn()}
       />,
     );
-    expect(screen.getByText("read-only")).toBeInTheDocument();
+    // no status yet: the mode alone
+    expect(screen.getByLabelText("mode")).toHaveTextContent("read-only");
     expect(screen.queryByRole("button", { name: /Commit \+ Push/ })).not.toBeInTheDocument();
     expect(screen.getByText("alice")).toBeInTheDocument();
     expect(screen.getByText("coreJ rule editor")).toBeInTheDocument();
     expect(screen.queryByText(/unsaved/)).not.toBeInTheDocument();
+  });
+
+  it("the badge of a read-only session reads what it views", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <Header
+        info={info}
+        session={{ ...session, mode: "READ_ONLY" }}
+        status={{ ...status, readOnly: true, refKind: "BRANCH", uncommitted: [] }}
+        unsavedCount={0}
+        onOpenBranches={vi.fn()}
+        onCommitPush={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    );
+    const badge = screen.getByLabelText("mode");
+    expect(badge).toHaveTextContent("read-only · viewing feature/x");
+    await user.hover(badge);
+    expect(
+      await screen.findByText(/Log in again after you were granted write access/),
+    ).toBeInTheDocument();
   });
 
   it("disables Commit + Push when nothing is pending", () => {

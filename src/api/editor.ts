@@ -14,6 +14,7 @@ import type {
   FunctionsT,
   ParsedT,
   PushedT,
+  RefKindT,
   RelatedT,
   RunResultT,
   ScenariosT,
@@ -61,6 +62,15 @@ export async function logout(): Promise<ApiResult<undefined>> {
   return result;
 }
 
+/**
+ * Dismisses the notice of a workspace the server removed (`SessionInfo.notice`): the server then
+ * stops refusing writes stamped for another branch than the one that workspace was on
+ * (`409 WORKSPACE_EVICTED`).
+ */
+export function dismissNotice(): Promise<ApiResult<undefined>> {
+  return call(api.POST("/api/session/notice/dismiss"));
+}
+
 // ---- workspace --------------------------------------------------------------------------
 
 export function status(): Promise<ApiResult<StatusT>> {
@@ -75,8 +85,18 @@ export function createBranch(name: string, expect: Expect): Promise<ApiResult<Br
   return call(api.POST("/api/branches", { body: { name, ...expect } }));
 }
 
-export function switchBranch(name: string, expect: Expect): Promise<ApiResult<BranchesT>> {
-  return call(api.POST("/api/branches/switch", { body: { name, ...expect } }));
+/**
+ * Switches to a branch, or — `kind: "TAG"` — to a tag for review: the session's view moves to the
+ * tag's commit, nothing on disk changes, and every write is `409 TAG_VIEW` until the session is
+ * back on a branch.
+ */
+export function switchBranch(
+  name: string,
+  expect: Expect,
+  kind: RefKindT = "BRANCH",
+): Promise<ApiResult<BranchesT>> {
+  const body = kind === "TAG" ? { name, kind, ...expect } : { name, ...expect };
+  return call(api.POST("/api/branches/switch", { body }));
 }
 
 export function deleteBranch(name: string): Promise<ApiResult<BranchesT>> {

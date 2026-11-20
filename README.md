@@ -43,7 +43,27 @@ be re-synced from the Java workflows** of the other cumba-oss repositories.
 | switches to a branch on another language level | a banner on ANY mismatch between the branch's `rules-src/LANGUAGE-LEVEL` and the engine's level, naming both: higher ⇒ "this branch needs a newer editor", lower ⇒ "this branch predates the engine — update from default"; a branch without `rules-src/LANGUAGE-LEVEL` counts as level 0 (predates) (O13) | `GET /api/info` `engine.languageLevel`, `GET /api/explorer` `languageLevel` |
 
 The default branch is listed in the picker but marked read-only: the server refuses writes,
-commits and pushes to it (changes reach it through a PR).
+commits and pushes to it (changes reach it through a PR). The picker also lists the repository's
+**tags**, to review: a tag opens for every session and is never writable (`409 TAG_VIEW` ⇒ the
+picker opens to create a branch).
+
+### Workspaces and retention
+
+A session **without write access costs the server no storage**: it views a branch or tag of the
+shared repository (the badge reads *read-only · viewing <ref>*; the view follows its ref, so the
+Explorer reloads when a status or file read shows another head). An author's workspace is made by
+their **first save** (*Preparing your workspace…*). **A workspace with unsaved (uncommitted or
+unpushed) work is deleted after 7 days without use; that work is lost. Push your work to keep
+it.** — stated under the push actions with the time THIS server is configured for
+(`GET /api/info` → `workspaceRetention.withWork`; 7 days is the default, and nothing is stated on a
+server that never deletes unsaved work); a workspace without unsaved work goes after 1 day by
+default and comes back with the next save. After the server removed a workspace (retention, or to make room for
+another author) the next login shows a notice naming the lost work and continues on the branch the
+workspace was on; a save stamped for another branch is refused (`409 WORKSPACE_EVICTED`) and the
+user chooses *Reload on <branch>* (the open tabs move along) or *Stay*. `503 WORKSPACE_CAPACITY`
+(the server holds as many author workspaces as it allows) keeps the edits in the tab. A
+`401 FORGE_REFUSED` on any read or write — the forge no longer lets the token read — returns to
+the login view. The settings and the storage model are in the rest README, § *Storage*.
 
 *Discard* restores changed files to the last commit and deletes new ones; it never touches
 commits or other branches (the rest README, § Server-side rules).

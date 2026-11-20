@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Local and remote branches; fetch=true refreshes (and prunes) from the remote first */
+        /** Branches and tags; fetch=true refreshes (and prunes) from the remote first */
         get: operations["branches"];
         put?: never;
         /** Create a branch from the remote default branch and switch to it (clean tree required) */
@@ -65,7 +65,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check out a local or remote branch (clean tree required) */
+        /** Switch to a branch, or to a tag for review (kind: TAG); a read-only session's view moves, nothing on disk */
         post: operations["switchTo"];
         delete?: never;
         options?: never;
@@ -482,6 +482,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/session/notice/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss the notice of a workspace the server removed */
+        post: operations["dismissNotice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/status": {
         parameters: {
             query?: never;
@@ -537,9 +554,12 @@ export interface components {
         };
         Branches: {
             branches?: components["schemas"]["BranchInfo"][];
+            /** @description the branch, or the tag, the session looks at */
             current?: string;
             defaultBranch?: string;
             head?: string;
+            /** @description the repository's tags, each at the commit it peels to */
+            tags?: components["schemas"]["TagInfo"][];
         };
         CdtExpectations: {
             content?: string;
@@ -1005,6 +1025,8 @@ export interface components {
             repository?: components["schemas"]["RepositoryInfo"];
             service?: string;
             version?: string;
+            /** @description how long an unused author workspace is kept, as configured on this server */
+            workspaceRetention?: components["schemas"]["WorkspaceRetentionInfo"];
         };
         SessionInfo: {
             /** @description the repository's default branch; never writable */
@@ -1016,6 +1038,8 @@ export interface components {
             /** @enum {string} */
             mode?: "EDIT" | "READ_ONLY";
             name?: string;
+            /** @description set while the server removed this user's workspace and the user has neither dismissed the notice nor written again */
+            notice?: components["schemas"]["WorkspaceNotice"];
         };
         Skip: {
             kind?: string;
@@ -1028,15 +1052,23 @@ export interface components {
             text?: string;
         };
         Status: {
+            /** @description the branch, or the tag, the session looks at */
             branch?: string;
             defaultBranch?: string;
             head?: string;
             /** @description changes outside the editable trees (never staged) */
             ignored?: components["schemas"]["ChangedFile"][];
             readOnly?: boolean;
+            /**
+             * @description whether 'branch' names a branch or a tag; a tag is reviewable, never writable (409 TAG_VIEW)
+             * @enum {string}
+             */
+            refKind?: "BRANCH" | "TAG";
             /** @description saved, uncommitted changes under the editable trees */
             uncommitted?: components["schemas"]["ChangedFile"][];
             unpushed?: components["schemas"]["UnpushedInfo"];
+            /** @description the answer comes from the session's own workspace; false: the session reads the shared store (every read-only session, a tag in view, an editor before the first write, which makes the workspace) */
+            workspace?: boolean;
         };
         Suite: {
             directory?: string;
@@ -1045,6 +1077,16 @@ export interface components {
         };
         SwitchBranch: {
             branch?: string;
+            head?: string;
+            /**
+             * @description BRANCH (the default when absent) or TAG
+             * @enum {string}
+             */
+            kind?: "BRANCH" | "TAG";
+            name?: string;
+        };
+        TagInfo: {
+            current?: boolean;
             head?: string;
             name?: string;
         };
@@ -1084,6 +1126,29 @@ export interface components {
             name?: string;
             quoted?: boolean;
             where?: string;
+        };
+        WorkspaceNotice: {
+            /** @description when it was removed, ISO-8601 */
+            at?: string;
+            /** @description the branch the workspace was on; the session continues there */
+            branch?: string;
+            /** @description its commit then */
+            head?: string;
+            /** @description branches whose commits were never on the forge and are lost */
+            lostBranches?: string[];
+            /**
+             * Format: int32
+             * @description uncommitted files that are lost
+             */
+            lostUncommitted?: number;
+            /** @description why, in words for the user */
+            reason?: string;
+        };
+        WorkspaceRetentionInfo: {
+            /** @description a workspace with nothing uncommitted and nothing unpushed is deleted after this long without use; empty: never */
+            clean?: string;
+            /** @description a workspace with unsaved (uncommitted or unpushed) work is deleted after this long without use, and that work is lost; empty: never */
+            withWork?: string;
         };
         WriteFile: {
             /** @description the blob read; null when creating a file */
@@ -1772,6 +1837,24 @@ export interface operations {
         };
     };
     logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dismissNotice: {
         parameters: {
             query?: never;
             header?: never;

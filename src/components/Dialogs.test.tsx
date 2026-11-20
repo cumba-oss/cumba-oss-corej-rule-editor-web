@@ -9,6 +9,8 @@ import {
   DirtyTreeDialog,
   LeaveDialog,
   PushNowDialog,
+  retentionStatement,
+  WorkspaceEvictedDialog,
   ReauthDialog,
 } from "./Dialogs";
 
@@ -39,6 +41,40 @@ describe("PushNowDialog", () => {
     expect(onCommitPush).toHaveBeenCalledWith("Update A and B");
     await user.click(screen.getByRole("button", { name: "Later" }));
     expect(onLater).toHaveBeenCalled();
+  });
+
+  it("states the retention of unsaved work under the push action (RO-Q5 (c))", () => {
+    renderWithProviders(
+      <PushNowDialog
+        opened
+        suggestedMessage="x"
+        retention="7 days"
+        onCommitPush={vi.fn()}
+        onLater={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "A workspace with unsaved (uncommitted or unpushed) work is deleted after 7 days without use; that work is lost. Push your work to keep it.",
+    );
+  });
+
+  it("states the SERVER's time, and nothing where the server never deletes work (RV-P30 L1)", () => {
+    // the statement hard-coded "7 days"; an operator sets the time (or switches the deletion off)
+    expect(retentionStatement("36 hours")).toBe(
+      "A workspace with unsaved (uncommitted or unpushed) work is deleted after 36 hours without use; that work is lost. Push your work to keep it.",
+    );
+    expect(retentionStatement("")).toBeNull();
+    expect(retentionStatement(undefined)).toBeNull();
+    renderWithProviders(
+      <PushNowDialog
+        opened
+        suggestedMessage="x"
+        retention=""
+        onCommitPush={vi.fn()}
+        onLater={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("renders nothing while closed", () => {
@@ -139,6 +175,65 @@ describe("CommitPushDialog", () => {
     );
     await user.click(screen.getByRole("button", { name: "Commit + Push" }));
     expect(await screen.findByText("boom (STALE)")).toBeInTheDocument();
+  });
+});
+
+describe("CommitPushDialog — the retention statement", () => {
+  it("is shown under the push action", () => {
+    renderWithProviders(
+      <CommitPushDialog
+        opened
+        onClose={vi.fn()}
+        uncommitted={[]}
+        unpushed={[]}
+        suggestedMessage=""
+        retention="14 days"
+        onCommitPush={vi.fn(async () => ({}))}
+        onUpdateFromRemote={vi.fn(async () => true)}
+      />,
+    );
+    expect(screen.getByRole("note")).toHaveTextContent(retentionStatement("14 days") ?? "?");
+    expect(screen.getByRole("note")).toHaveTextContent("deleted after 14 days without use");
+  });
+});
+
+describe("WorkspaceEvictedDialog", () => {
+  it("names both branches and offers reload, stay and cancel", async () => {
+    const user = userEvent.setup();
+    const onContinue = vi.fn();
+    const onStay = vi.fn();
+    const onCancel = vi.fn();
+    renderWithProviders(
+      <WorkspaceEvictedDialog
+        branch="feat-x"
+        current="main"
+        onContinue={onContinue}
+        onStay={onStay}
+        onCancel={onCancel}
+      />,
+    );
+    expect(
+      screen.getByText(/nothing was saved\. Your edits are kept in this tab/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Reload on feat-x" }));
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Stay on main" }));
+    expect(onStay).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders nothing while there is no refused write", () => {
+    renderWithProviders(
+      <WorkspaceEvictedDialog
+        branch={null}
+        current="main"
+        onContinue={vi.fn()}
+        onStay={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("Your workspace was removed")).not.toBeInTheDocument();
   });
 });
 

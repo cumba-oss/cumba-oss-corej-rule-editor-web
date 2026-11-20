@@ -12,18 +12,19 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import { branches as fetchBranches } from "../api/editor";
-import type { BranchInfoT, BranchesT } from "../api/types";
+import type { BranchInfoT, BranchesT, RefKindT, TagInfoT } from "../api/types";
 
 interface Props {
   opened: boolean;
   onClose: () => void;
   /**
-   * Edit mode: offers "New branch from default…" (the server refuses it otherwise). Deleting a
-   * pushed, non-current local branch is offered in both modes: a read-only session may delete its
-   * own local branches (RS-Q1 (c)).
+   * Edit mode: offers "New branch from default…" and the deletion of a pushed, non-current local
+   * branch. A read-only session creates nothing and owns no branch — its switches move its view,
+   * nothing on disk — so it gets neither (the server refuses both, `403 READ_ONLY`).
    */
   canCreate: boolean;
-  onSwitch: (name: string) => Promise<boolean>;
+  /** Switches to a branch, or — `kind: "TAG"` — to a tag for review. */
+  onSwitch: (name: string, kind?: RefKindT) => Promise<boolean>;
   onCreate: (name: string) => Promise<boolean>;
   onDelete: (name: string) => Promise<boolean>;
 }
@@ -35,15 +36,17 @@ export function validBranchName(name: string): boolean {
 }
 
 /**
- * The branch picker of PLAN-rule-editor §5.2: the user's local branches, the remote branches,
- * "New branch from default…". The default branch is listed but marked: it is not selectable for
- * writing (the server refuses commits and pushes to it, `409 DEFAULT_BRANCH`).
+ * The branch picker of PLAN-rule-editor §5.2: the user's local branches (an author's, once they
+ * have a workspace), the repository's branches, its tags, "New branch from default…". The default
+ * branch is listed but marked: it is not selectable for writing (the server refuses commits and
+ * pushes to it, `409 DEFAULT_BRANCH`). A tag can be opened by every session, to review it; it is
+ * never writable (`409 TAG_VIEW`).
  */
 export function BranchDialog({ opened, onClose, ...body }: Props) {
   // The body is mounted per open (Mantine unmounts closed modal content), so the branch list is
   // fetched fresh — with `fetch=true`, so remote branches are current — on every open.
   return (
-    <Modal opened={opened} onClose={onClose} title="Branches" size="lg">
+    <Modal opened={opened} onClose={onClose} title="Branches and tags" size="lg">
       <BranchBody onClose={onClose} {...body} />
     </Modal>
   );
@@ -77,6 +80,7 @@ function BranchBody({ onClose, canCreate, onSwitch, onCreate, onDelete }: Omit<P
   const list = data?.branches ?? [];
   const local = list.filter((b) => b.kind === "LOCAL");
   const remote = list.filter((b) => b.kind === "REMOTE");
+  const tags = data?.tags ?? [];
 
   return (
     <>
@@ -90,9 +94,11 @@ function BranchBody({ onClose, canCreate, onSwitch, onCreate, onDelete }: Omit<P
         {data && (
           <ScrollArea.Autosize mah="50vh" type="auto">
             <Stack gap="xs">
-              <Text size="xs" c="dimmed" fw={600}>
-                Local
-              </Text>
+              {(canCreate || local.length > 0) && (
+                <Text size="xs" c="dimmed" fw={600}>
+                  Local
+                </Text>
+              )}
               {local.map((b) => (
                 <BranchRow
                   key={`local:${b.name}`}
@@ -100,13 +106,13 @@ function BranchBody({ onClose, canCreate, onSwitch, onCreate, onDelete }: Omit<P
                   busy={busy}
                   onSwitch={() => run(() => onSwitch(b.name ?? ""))}
                   onDelete={
-                    !b.current && !b.isDefault && !b.unpushed?.unpushed
+                    canCreate && !b.current && !b.isDefault && !b.unpushed?.unpushed
                       ? () => run(() => onDelete(b.name ?? ""))
                       : undefined
                   }
                 />
               ))}
-              {local.length === 0 && (
+              {canCreate && local.length === 0 && (
                 <Text size="xs" c="dimmed">
                   none
                 </Text>
@@ -120,6 +126,19 @@ function BranchBody({ onClose, canCreate, onSwitch, onCreate, onDelete }: Omit<P
                   branch={b}
                   busy={busy}
                   onSwitch={() => run(() => onSwitch(b.name ?? ""))}
+                />
+              ))}
+              {tags.length > 0 && (
+                <Text size="xs" c="dimmed" fw={600}>
+                  Tags · review only
+                </Text>
+              )}
+              {tags.map((t) => (
+                <TagRow
+                  key={`tag:${t.name}`}
+                  tag={t}
+                  busy={busy}
+                  onReview={() => run(() => onSwitch(t.name ?? "", "TAG"))}
                 />
               ))}
             </Stack>
@@ -191,6 +210,32 @@ function BranchRow({
           delete
         </Button>
       )}
+    </Group>
+  );
+}
+
+function TagRow({ tag, busy, onReview }: { tag: TagInfoT; busy: boolean; onReview: () => void }) {
+  return (
+    <Group gap="xs" wrap="nowrap">
+      <UnstyledButton
+        onClick={onReview}
+        disabled={busy || tag.current}
+        aria-label={`review tag ${tag.name}`}
+      >
+        <Group gap="xs" wrap="nowrap">
+          <Text size="sm" fw={tag.current ? 700 : 400}>
+            {tag.name}
+          </Text>
+          {tag.current && (
+            <Badge size="xs" variant="light">
+              current
+            </Badge>
+          )}
+          <Badge size="xs" variant="light" color="gray">
+            tag · read-only
+          </Badge>
+        </Group>
+      </UnstyledButton>
     </Group>
   );
 }

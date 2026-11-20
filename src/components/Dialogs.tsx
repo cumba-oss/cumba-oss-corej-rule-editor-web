@@ -45,9 +45,43 @@ interface PushNowProps {
   suggestedMessage: string;
   onCommitPush: (message: string) => void;
   onLater: () => void;
+  /** The server's retention of unsaved work, in words (`workspaceRetention.withWork`). */
+  retention?: string | null;
 }
 
-export function PushNowDialog({ opened, suggestedMessage, onCommitPush, onLater }: PushNowProps) {
+/**
+ * The retention rule for authors, shown under the push actions — the editor's own statement of it
+ * (owner ruling RO-Q5 (c), PLAN-bugfix-rule-editor-no-storage-for-readonly): unsaved work is not
+ * kept for ever, and it is not backed up. The time is the SERVER's
+ * (`GET /api/info` → `workspaceRetention.withWork`, in words: "7 days", "36 hours"), never a
+ * figure of this page: an operator sets it. Empty means this server never deletes unsaved work,
+ * and absent that it did not say — then nothing is stated rather than something wrong.
+ */
+export function retentionStatement(withWork: string | null | undefined): string | null {
+  if (!withWork) return null;
+  return (
+    `A workspace with unsaved (uncommitted or unpushed) work is deleted after ${withWork} without ` +
+    "use; that work is lost. Push your work to keep it."
+  );
+}
+
+function RetentionStatement({ withWork }: { withWork: string | null | undefined }) {
+  const statement = retentionStatement(withWork);
+  if (!statement) return null;
+  return (
+    <Text size="xs" c="dimmed" role="note">
+      {statement}
+    </Text>
+  );
+}
+
+export function PushNowDialog({
+  opened,
+  suggestedMessage,
+  onCommitPush,
+  onLater,
+  retention,
+}: PushNowProps) {
   // The body is mounted only while the modal is open (Mantine unmounts closed content), so the
   // message state initialises from the suggestion on every open without an effect.
   return (
@@ -56,12 +90,18 @@ export function PushNowDialog({ opened, suggestedMessage, onCommitPush, onLater 
         suggestedMessage={suggestedMessage}
         onCommitPush={onCommitPush}
         onLater={onLater}
+        retention={retention}
       />
     </Modal>
   );
 }
 
-function PushNowBody({ suggestedMessage, onCommitPush, onLater }: Omit<PushNowProps, "opened">) {
+function PushNowBody({
+  suggestedMessage,
+  onCommitPush,
+  onLater,
+  retention,
+}: Omit<PushNowProps, "opened">) {
   const [message, setMessage] = useState(suggestedMessage);
   return (
     <>
@@ -84,6 +124,7 @@ function PushNowBody({ suggestedMessage, onCommitPush, onLater }: Omit<PushNowPr
             Commit + Push
           </Button>
         </Group>
+        <RetentionStatement withWork={retention} />
       </Stack>
     </>
   );
@@ -107,6 +148,8 @@ interface CommitPushProps {
   /** Commits (when there is something to commit) and pushes; resolves with what to show. */
   onCommitPush: (message: string) => Promise<CommitPushOutcome>;
   onUpdateFromRemote: () => Promise<boolean>;
+  /** The server's retention of unsaved work, in words (`workspaceRetention.withWork`). */
+  retention?: string | null;
 }
 
 export function CommitPushDialog({ opened, onClose, ...body }: CommitPushProps) {
@@ -125,6 +168,7 @@ function CommitPushBody({
   suggestedMessage,
   onCommitPush,
   onUpdateFromRemote,
+  retention,
 }: Omit<CommitPushProps, "opened">) {
   const [message, setMessage] = useState(suggestedMessage);
   const [busy, setBusy] = useState(false);
@@ -206,8 +250,56 @@ function CommitPushBody({
             </Button>
           )}
         </Group>
+        <RetentionStatement withWork={retention} />
       </Stack>
     </>
+  );
+}
+
+// ---- A write after the server removed the workspace (409 WORKSPACE_EVICTED) --------------------
+
+interface EvictedProps {
+  /** The branch the removed workspace was on; null: the dialog is closed. */
+  branch: string | null;
+  /** The branch the session looks at now, where the refused write was headed. */
+  current: string;
+  /** Continue on the branch the workspace was on: the open tabs move with the user. */
+  onContinue: () => void;
+  /** Dismiss the server's notice and stay: the next save lands on the current branch. */
+  onStay: () => void;
+  onCancel: () => void;
+}
+
+/**
+ * The server refused a write because this user's workspace was removed and the write is stamped
+ * for another branch than the one it was on: the user decides where the edits go, nothing lands
+ * silently on another branch.
+ */
+export function WorkspaceEvictedDialog({
+  branch,
+  current,
+  onContinue,
+  onStay,
+  onCancel,
+}: EvictedProps) {
+  return (
+    <Modal opened={branch !== null} onClose={onCancel} title="Your workspace was removed">
+      <Stack gap="sm">
+        <Text size="sm">
+          The server removed your workspace while you were away. It was on <b>{branch}</b>; this tab
+          is on <b>{current}</b>, so nothing was saved. Your edits are kept in this tab.
+        </Text>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button variant="light" onClick={onStay}>
+            Stay on {current}
+          </Button>
+          <Button onClick={onContinue}>Reload on {branch}</Button>
+        </Group>
+      </Stack>
+    </Modal>
   );
 }
 

@@ -5,7 +5,10 @@ import type {
   ChangedFileT,
   CommitInfoT,
   ExplorerTreeT,
+  RefKindT,
   SessionInfoT,
+  TagInfoT,
+  WorkspaceNoticeT,
 } from "../api/types";
 
 /**
@@ -38,8 +41,24 @@ export class FakeWorkspace {
   uncommitted: ChangedFileT[] = [];
   unpushedCommits: CommitInfoT[] = [];
   branches: BranchInfoT[] = [];
+  /** The repository's tags, each at the commit it peels to. */
+  tags: TagInfoT[] = [];
+  /** Whether the session looks at a branch or at a tag (`Status.refKind`). */
+  refKind: RefKindT = "BRANCH";
+  /**
+   * Whether the session works on a workspace of its own (`Status.workspace`): false models a
+   * read-only session, or an author before the first save — which then makes it.
+   */
+  workspace = true;
+  /** The notice of a removed workspace (`SessionInfo.notice`), until it is dismissed. */
+  notice: WorkspaceNoticeT | null = null;
   /** Problem code to answer the next write/commit/push/switch with, then cleared. */
-  nextWriteProblem: { status: number; code: string; extra?: Record<string, unknown> } | null = null;
+  nextWriteProblem: {
+    status: number;
+    code: string;
+    detail?: string;
+    extra?: Record<string, unknown>;
+  } | null = null;
   nextPushProblem: { status: number; code: string; extra?: Record<string, unknown> } | null = null;
   nextSwitchProblem: { status: number; code: string; extra?: Record<string, unknown> } | null =
     null;
@@ -62,6 +81,8 @@ export class FakeWorkspace {
   blobSeq = 1;
   /** Every search's query parameters. */
   searches: Record<string, string>[] = [];
+  /** How often the Explorer tree was read. */
+  explorerReads = 0;
   /** The engine half (phase 3): analysis, catalogues, scenarios, grid, runs. */
   engine: FakeEngine = new FakeEngine(this);
 
@@ -72,6 +93,7 @@ export class FakeWorkspace {
   reset(): void {
     this.engine.reset();
     this.searches = [];
+    this.explorerReads = 0;
     this.csrfToken = "csrf-1";
     this.sessionOpen = true;
     this.mode = "EDIT";
@@ -146,6 +168,10 @@ export class FakeWorkspace {
       },
       { name: "feature/other", kind: "REMOTE", head: "cccc333", current: false, isDefault: false },
     ];
+    this.tags = [];
+    this.refKind = "BRANCH";
+    this.workspace = true;
+    this.notice = null;
     this.nextWriteProblem = null;
     this.nextPushProblem = null;
     this.nextSwitchProblem = null;
@@ -158,7 +184,7 @@ export class FakeWorkspace {
   }
 
   session(): SessionInfoT {
-    return { ...this.user, mode: this.mode };
+    return { ...this.user, mode: this.mode, notice: this.notice ?? undefined };
   }
 
   explorer(): ExplorerTreeT {
@@ -276,6 +302,13 @@ export class FakeWorkspace {
         this.sessionOpen = false;
         return new HttpResponse(null, { status: 204 });
       }),
+      http.post("/api/session/notice/dismiss", async ({ request }) => {
+        await record(request);
+        if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
+        if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        this.notice = null;
+        return new HttpResponse(null, { status: 204 });
+      }),
       http.get("/api/status", () => {
         if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
         const answer = this.onStatus?.();
@@ -285,6 +318,8 @@ export class FakeWorkspace {
           head: this.head,
           defaultBranch: this.defaultBranch,
           readOnly: this.mode === "READ_ONLY",
+          refKind: this.refKind,
+          workspace: this.workspace,
           uncommitted: this.uncommitted,
           ignored: [],
           unpushed: {
@@ -330,7 +365,12 @@ export class FakeWorkspace {
         return HttpResponse.json(this.branchesBody());
       }),
       http.post("/api/branches/switch", async ({ request }) => {
-        const body = (await record(request)) as { name: string; branch: string; head: string };
+        const body = (await record(request)) as {
+          name: string;
+          kind?: RefKindT;
+          branch: string;
+          head: string;
+        };
         if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
         const s = this.stale(body);
         if (s) return s;
@@ -338,6 +378,17 @@ export class FakeWorkspace {
           const p = this.nextSwitchProblem;
           this.nextSwitchProblem = null;
           return this.problem(p.status, p.code, p.code, p.extra);
+        }
+        if (body.kind === "TAG") {
+          // a tag is a view: nothing on disk changes, so a dirty tree does not matter
+          const tag = this.tags.find((t) => t.name === body.name);
+          if (!tag) return this.problem(404, "NOT_FOUND", "no such tag");
+          this.tags = this.tags.map((t) => ({ ...t, current: t.name === body.name }));
+          this.branches = this.branches.map((b) => ({ ...b, current: false }));
+          this.branch = body.name;
+          this.head = tag.head ?? "0000";
+          this.refKind = "TAG";
+          return HttpResponse.json(this.branchesBody());
         }
         if (this.uncommitted.length > 0) {
           return this.problem(409, "DIRTY_TREE", "uncommitted changes", {
@@ -351,8 +402,10 @@ export class FakeWorkspace {
           kind: b.name === body.name ? "LOCAL" : b.kind,
           current: b.name === body.name,
         }));
+        this.tags = this.tags.map((t) => ({ ...t, current: false }));
         this.branch = body.name;
         this.head = target.head ?? "0000";
+        this.refKind = "BRANCH";
         return HttpResponse.json(this.branchesBody());
       }),
       http.post("/api/branches/delete", async ({ request }) => {
@@ -499,9 +552,15 @@ export class FakeWorkspace {
         if (this.nextWriteProblem) {
           const p = this.nextWriteProblem;
           this.nextWriteProblem = null;
-          return this.problem(p.status, p.code, p.code, p.extra);
+          return this.problem(p.status, p.code, p.detail ?? p.code, p.extra);
         }
         if (this.mode === "READ_ONLY") return this.problem(403, "READ_ONLY", "read-only session");
+        if (this.refKind === "TAG")
+          return this.problem(
+            409,
+            "TAG_VIEW",
+            "Tags are read-only. Create a branch to change this content.",
+          );
         if (this.branch === this.defaultBranch)
           return this.problem(409, "DEFAULT_BRANCH", "default branch is read-only");
         const s = this.stale(body);
@@ -513,6 +572,9 @@ export class FakeWorkspace {
             head: this.head,
           });
         }
+        // an author's first write makes the workspace, and with it the server drops its notice
+        this.workspace = true;
+        this.notice = null;
         const blob = `w${++this.blobSeq}`;
         this.files.set(body.path, { content: body.content, blob });
         if (!this.uncommitted.some((c) => c.path === body.path)) {
@@ -522,6 +584,7 @@ export class FakeWorkspace {
       }),
       http.get("/api/explorer", () => {
         if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        this.explorerReads += 1;
         return HttpResponse.json(this.explorer());
       }),
       http.get("/api/search", ({ request }) => {
@@ -564,6 +627,7 @@ export class FakeWorkspace {
       defaultBranch: this.defaultBranch,
       head: this.head,
       branches: this.branches,
+      tags: this.tags,
     };
   }
 }

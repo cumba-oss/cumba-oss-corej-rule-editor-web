@@ -307,7 +307,7 @@ describe("EditorShell — concurrency and session problems on save", () => {
     editBuffer(container, "# x\n");
     await saveActive(user);
     expect(await screen.findByText("Default branch is read-only")).toBeInTheDocument();
-    expect(await screen.findByText("Branches")).toBeInTheDocument();
+    expect(await screen.findByText("Branches and tags")).toBeInTheDocument();
   });
 });
 

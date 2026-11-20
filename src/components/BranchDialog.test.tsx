@@ -85,10 +85,10 @@ describe("BranchDialog", () => {
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
-  it("hides creation but offers deletion in read-only mode (RS-Q1 (c))", async () => {
-    // the server lets a read-only session delete its own local branches; only creation needs
-    // edit mode
-    const user = userEvent.setup();
+  it("offers neither creation nor deletion in read-only mode", async () => {
+    // a read-only session owns no branch — its switches move its view, nothing on disk — and
+    // the server refuses both (403 READ_ONLY). A pushed, non-current LOCAL branch is the row an
+    // author would get a delete for: here it gets none.
     fake.branches.push({
       name: "feature/done",
       kind: "LOCAL",
@@ -97,14 +97,48 @@ describe("BranchDialog", () => {
       isDefault: false,
       unpushed: { unpushed: false, hasTrackingRef: false, aheadCount: 0, behindCount: 0 },
     });
-    const props = renderDialog({ canCreate: false });
+    renderDialog({ canCreate: false });
     await screen.findByText("default · read-only");
+    expect(screen.getByLabelText("switch to feature/done")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/New branch from/)).not.toBeInTheDocument();
-    const deletes = screen.getAllByRole("button", { name: "delete" });
-    expect(deletes).toHaveLength(1);
-    await user.click(deletes[0]);
-    expect(props.onDelete).toHaveBeenCalledWith("feature/done");
+    expect(screen.queryByRole("button", { name: "delete" })).not.toBeInTheDocument();
+  });
+
+  it("a read-only session sees the repository's branches without an empty Local section", async () => {
+    // as the server lists them for a session that views the shared repository: all REMOTE
+    fake.branches = [
+      { name: "main", kind: "REMOTE", head: "0000main", current: true, isDefault: true },
+      { name: "feature/other", kind: "REMOTE", head: "cccc333", current: false, isDefault: false },
+    ];
+    renderDialog({ canCreate: false });
+    await screen.findByText("default · read-only");
+    expect(screen.getByText("Remote")).toBeInTheDocument();
+    expect(screen.queryByText("Local")).not.toBeInTheDocument();
+    expect(screen.queryByText("none")).not.toBeInTheDocument();
+  });
+
+  it("lists the tags for review, in both modes, and switches with kind TAG", async () => {
+    const user = userEvent.setup();
+    fake.tags = [
+      { name: "v1.0", head: "t1111", current: false },
+      { name: "v2.0", head: "t2222", current: true },
+    ];
+    const props = renderDialog({ canCreate: false });
+    expect(await screen.findByText("Tags · review only")).toBeInTheDocument();
+    expect(screen.getAllByText("tag · read-only")).toHaveLength(2);
+    expect(screen.getByLabelText("review tag v2.0")).toBeDisabled();
+    // a tag is never deletable, whatever the mode
+    expect(screen.queryByRole("button", { name: "delete" })).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("review tag v1.0"));
+    expect(props.onSwitch).toHaveBeenCalledWith("v1.0", "TAG");
+    await waitFor(() => expect(props.onClose).toHaveBeenCalled());
+  });
+
+  it("shows no tag section for a repository without tags", async () => {
+    renderDialog();
+    await screen.findByText("default · read-only");
+    expect(screen.queryByText("Tags · review only")).not.toBeInTheDocument();
   });
 
   it("reports a server problem", async () => {

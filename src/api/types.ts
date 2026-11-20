@@ -17,6 +17,12 @@ export type UnpushedInfoT = Schemas["UnpushedInfo"];
 export type CommitInfoT = Schemas["CommitInfo"];
 export type BranchesT = Schemas["Branches"];
 export type BranchInfoT = Schemas["BranchInfo"];
+/** A tag of the repository, at the commit it peels to: reviewable like a branch, never writable. */
+export type TagInfoT = Schemas["TagInfo"];
+/** Whether the session looks at a branch or at a tag. */
+export type RefKindT = NonNullable<StatusT["refKind"]>;
+/** The notice of a workspace the server removed (eviction for another author, or retention). */
+export type WorkspaceNoticeT = Schemas["WorkspaceNotice"];
 export type UpdatedT = Schemas["Updated"];
 export type CommittedT = Schemas["Committed"];
 export type DiscardedT = Schemas["Discarded"];
