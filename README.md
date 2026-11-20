@@ -74,7 +74,7 @@ commits or other branches (the rest README, § Server-side rules).
 | directory | what |
 |---|---|
 | `src/api/` | `client.ts` — openapi-fetch client, the CSRF middleware, RFC 9457 problem mapping; `editor.ts` — one function per endpoint; `schema.d.ts` — **generated** from `openapi.snapshot.json`; `types.ts` — DTO aliases |
-| `src/state/tabs.ts` | the tab reducer (pure): one tab per path, dirty = buffer ≠ file, path classification, the new-rule template |
+| `src/state/tabs.ts` | the tab reducer (pure): one tab per path, dirty = buffer ≠ the text last written, path classification (a new rule's check, docs and scenario come from the server's template, `GET /api/templates/rule`, through `NewRuleDialog`) |
 | `src/engine/` | `useEngine.ts` — the hooks: debounced analysis, catalogues, related, suite, runs; `diagnostics.ts` — diagnostics → markers; `schemaWalk.ts` — keys / enums / descriptions at a YAML path of the JSON schema; `cdt.ts` — the expectation lines, new-scenario text, the diff |
 | `src/components/` | `EditorShell` (the IDE and every flow), `Explorer`, `SearchDialog`, `EditorTabs`, `CodeEditor`, `BottomPanel` (Scenarios / Results / JSON / Problems / Related), `ScenarioEditor` (Text / Grid, expectations header), `ScenarioDialogs` (new scenario, take-as-expected diff), `EngineBanner`, `BranchDialog`, `Dialogs` (push-now, commit+push, dirty tree, leave, re-auth, close dirty tab), `NewRuleDialog`, `Header`, `LoginForm` / `LoginView` |
 | `src/components/editor/` | `yamlPath.ts` (cursor context), `ruleCompletion.ts`, `ruleTooltips.ts`, `derivedWidgets.ts` (the greyed fields as block widgets), `jsonFold.ts`, `yamlListEditing.ts`; `src/util/yamlFold.ts`, `pathToRange.ts`, `yaml.ts` are reused from the retired monorepo editor |

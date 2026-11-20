@@ -97,9 +97,15 @@ describe("tabsReducer", () => {
     expect(dirtyTabs(s)).toHaveLength(0);
     s = tabsReducer(s, { type: "edit", path: RULE, content: "edited" });
     expect(isDirty(s.tabs[0])).toBe(true);
-    s = tabsReducer(s, { type: "saved", path: RULE, blob: "b2" });
+    s = tabsReducer(s, { type: "saved", path: RULE, blob: "b2", content: "edited" });
     expect(isDirty(s.tabs[0])).toBe(false);
     expect(s.tabs[0].blob).toBe("b2");
+    // the baseline is the text written, not the buffer: a buffer that moved on stays dirty
+    s = tabsReducer(s, { type: "edit", path: RULE, content: "edited more" });
+    s = tabsReducer(s, { type: "saved", path: RULE, blob: "b2", content: "edited" });
+    expect(s.tabs[0].savedContent).toBe("edited");
+    expect(isDirty(s.tabs[0])).toBe(true);
+    s = tabsReducer(s, { type: "edit", path: RULE, content: "edited" });
     s = tabsReducer(s, { type: "rebase", path: RULE, savedContent: "theirs", blob: "b3" });
     expect(s.tabs[0].content).toBe("edited");
     expect(isDirty(s.tabs[0])).toBe(true);

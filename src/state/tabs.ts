@@ -32,8 +32,11 @@ export type TabsAction =
   | { type: "close"; path: string }
   | { type: "closeAll" }
   | { type: "edit"; path: string; content: string }
-  /** The buffer was written: the saved baseline becomes the buffer. */
-  | { type: "saved"; path: string; blob: string }
+  /**
+   * `content` was written: it becomes the saved baseline. That is the text the write carried, not
+   * the buffer now — a buffer that moved on while the save was checked or in flight stays dirty.
+   */
+  | { type: "saved"; path: string; blob: string; content: string }
   /** The file changed under us (409 STALE): new baseline, the buffer is kept. */
   | { type: "rebase"; path: string; savedContent: string; blob: string | null }
   /** The file was reset under us (a discard): buffer and baseline both become the file. */
@@ -151,7 +154,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
     case "saved":
       return update(state, action.path, (t) => ({
         ...t,
-        savedContent: t.content,
+        savedContent: action.content,
         blob: action.blob,
       }));
     case "rebase":

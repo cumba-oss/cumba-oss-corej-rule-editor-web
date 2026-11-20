@@ -91,6 +91,8 @@ export class FakeWorkspace {
   nextTemplateProblem: { status: number; code: string; detail: string } | null = null;
   /** Every text sent to the strip. */
   strips: string[] = [];
+  /** When set, the strip waits for this promise before answering (to type during its round trip). */
+  holdStrip: Promise<void> | null = null;
   /** The engine half (phase 3): analysis, catalogues, scenarios, grid, runs. */
   engine: FakeEngine = new FakeEngine(this);
 
@@ -106,6 +108,7 @@ export class FakeWorkspace {
     this.templateWarnings = [];
     this.nextTemplateProblem = null;
     this.strips = [];
+    this.holdStrip = null;
     this.csrfToken = "csrf-1";
     this.sessionOpen = true;
     this.mode = "EDIT";
@@ -567,6 +570,7 @@ export class FakeWorkspace {
         if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
         const { text } = (await request.json()) as { text: string };
         this.strips.push(text);
+        if (this.holdStrip) await this.holdStrip;
         // the stand-in strip: a key line with no value and nothing deeper below it
         const lines = text.split("\n");
         const indent = (l: string) => l.length - l.trimStart().length;

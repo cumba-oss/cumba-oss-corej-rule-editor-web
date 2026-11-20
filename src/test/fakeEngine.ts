@@ -487,6 +487,18 @@ export class FakeEngine {
         document: "CHECK",
       });
     }
+    if (content.includes("SAMEPATH")) {
+      // one path, two documents: two problems (RV-P31 L1)
+      for (const document of ["CHECK", "DOCS"]) {
+        diagnostics.push({
+          code: "SAME_PATH",
+          severity: "ERROR",
+          message: `same path in ${document}`,
+          path: "/Core",
+          document,
+        });
+      }
+    }
     if (content.includes("WARN")) {
       diagnostics.push({
         code: "STANDARDS_SHAPE",

@@ -83,7 +83,7 @@ describe("NewRuleDialog", () => {
     fake.nextTemplateProblem = {
       status: 400,
       code: "BAD_REQUEST",
-      detail: "COREJ-SDTM-0009-A: COREJ ids have no suffix (catalog id allocation)",
+      detail: "COREJ-SDTM-0009-A: COREJ ids have no suffix",
     };
     const onCreate = dialog("COREJ");
     await user.type(screen.getByLabelText("Rule id"), "SDTM-0009-A");

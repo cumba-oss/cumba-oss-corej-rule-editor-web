@@ -572,9 +572,10 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
 
   // ---- save ---------------------------------------------------------------------------------
 
-  // The latest `write`, for the re-authentication retry (a callback cannot name itself): the
-  // retry writes what the save check settled, without asking again.
-  const saveRef = useRef<((path: string, content: string) => Promise<void>) | null>(null);
+  // The latest `save`, for the re-authentication retry (a callback cannot name itself): the
+  // retry saves the tab's buffer as it is THEN, through the save check again (RV-P31 H1) — the
+  // user may have typed on while the login dialog was open.
+  const saveRef = useRef<((path: string) => Promise<void>) | null>(null);
 
   const write = useCallback(
     async (path: string, content: string): Promise<void> => {
@@ -590,7 +591,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       }
       const at = await refreshStatus();
       if (!at?.branch || !at.head) {
-        if (sessionLost.current) setReauthRetry(() => () => void saveRef.current?.(path, content));
+        if (sessionLost.current) setReauthRetry(() => () => void saveRef.current?.(path));
         return;
       }
       const stamp: editor.Expect = { branch: at.branch, head: at.head };
@@ -611,7 +612,8 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       const r = await editor.writeFile(path, content, tab.blob, stamp);
       if (preparing) notifications.hide(PREPARING);
       if (!r.problem) {
-        dispatch({ type: "saved", path, blob: r.data.blob ?? "" });
+        // the baseline is the text written: keystrokes typed since stay unsaved (RV-P31 H1)
+        dispatch({ type: "saved", path, blob: r.data.blob ?? "", content });
         // the write made the workspace again: the server dropped its notice of the removed one
         if (session.notice) onSession({ ...session, notice: undefined });
         await refreshStatus();
@@ -630,7 +632,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         return;
       }
       if (p.status === 401) {
-        setReauthRetry(() => () => void saveRef.current?.(path, content));
+        setReauthRetry(() => () => void saveRef.current?.(path));
       } else if (p.code === "WORKSPACE_CAPACITY") {
         // nothing was written: the tab stays dirty and the edits stay here
         notifications.show({
@@ -704,10 +706,6 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     ],
   );
 
-  useEffect(() => {
-    saveRef.current = write;
-  }, [write]);
-
   // ---- the save check (PLAN-feature-rule-editor-add-rule-action NR-Q6: ask once, never refuse)
 
   const [saveQuestion, setSaveQuestion] = useState<SaveCheckQuestion | null>(null);
@@ -731,18 +729,32 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     analysesRef.current = analyses;
   }, [analyses]);
 
+  /** The tab's buffer now (not as of the render that started an async save). */
+  const bufferOf = (path: string): string | undefined =>
+    tabsRef.current.tabs.find((t) => t.path === path)?.content;
+
   /**
    * What a rule's save writes, after asking about what it still lacks — or `null` when the user
-   * cancels: empty template fields first (strip them, the default, or keep them), then the fresh
-   * analysis of exactly the text to be written (its errors, a failed analysis, or one still
-   * running after {@link SAVE_ANALYSIS_WAIT_MS}). The server never refuses such a save.
+   * cancels: empty template fields first — only for a new rule, never yet saved (RV-P31 M1: an
+   * existing rule's explicit empties are the author's) — strip them, the default, or keep them;
+   * then the fresh analysis of exactly the text to be written (its errors, a failed analysis, or
+   * one still running after {@link SAVE_ANALYSIS_WAIT_MS}). The server never refuses such a save.
+   * The strip's answer applies only to the text it was computed from: when the buffer moved on
+   * during the round trip or the question, the strip is asked again of the buffer as it now is
+   * (RV-P31 H1), so no keystroke is overwritten.
    */
   const checkRule = useCallback(
-    async (path: string, content: string, docs: string | undefined): Promise<string | null> => {
+    async (
+      path: string,
+      content: string,
+      docs: string | undefined,
+      offerStrip: boolean,
+    ): Promise<string | null> => {
       let text = content;
-      const s = await editor.stripEmpty(text);
-      const removed = s.problem ? 0 : (s.data.removed ?? 0);
-      if (!s.problem && removed > 0) {
+      while (offerStrip) {
+        const s = await editor.stripEmpty(text);
+        const removed = s.problem ? 0 : (s.data.removed ?? 0);
+        if (s.problem || removed === 0) break;
         const choice = await ask({
           title: "Empty fields",
           message: `${removed} ${removed === 1 ? "field is" : "fields are"} still empty.`,
@@ -753,10 +765,18 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
           ],
         });
         if (choice !== "strip" && choice !== "keep") return null;
+        const now = bufferOf(path);
+        if (now === undefined) return null;
+        if (now !== text) {
+          // typed on meanwhile: this answer describes a text the buffer no longer holds
+          text = now;
+          continue;
+        }
         if (choice === "strip") {
           text = s.data.text ?? text;
           dispatch({ type: "edit", path, content: text });
         }
+        break;
       }
       const deadline = Date.now() + SAVE_ANALYSIS_WAIT_MS;
       let entry = analysesRef.current[path];
@@ -772,8 +792,14 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         message = `The rule could not be analysed (${entry?.failed ?? "unknown"}). Save anyway?`;
       } else {
         const errors = (entry?.analysis?.diagnostics ?? []).filter((d) => d.severity === "ERROR");
-        // one problem per distinct path; a diagnostic without a path is a problem of its own
-        const n = new Set(errors.map((d, i) => d.path ?? `#${i}`)).size;
+        // one problem per distinct path of each document (a check and a docs problem at the
+        // same path are two, RV-P31 L1); a diagnostic without a path is a problem of its own
+        const n = new Set(
+          errors.map((d, i) => {
+            const at = d.path ?? null;
+            return at === null ? `#${i}` : `${d.document ?? ""}:${at}`;
+          }),
+        ).size;
         if (n > 0) {
           message = `This rule still has ${n} ${n === 1 ? "problem" : "problems"} (first: ${errors[0].message ?? errors[0].code ?? ""}). Save anyway?`;
         }
@@ -794,22 +820,37 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     [ask],
   );
 
+  // The save of each path in flight: a second save of the same path while the first is still
+  // checking or writing joins it (RV-P31 L2) — no second question, no second write of one stamp.
+  const savingRef = useRef(new Map<string, Promise<void>>());
+
   /** Save, from the button, the keyboard and every other path: a rule passes the save check. */
   const save = useCallback(
-    async (path: string): Promise<void> => {
-      const tab = tabs.tabs.find((t) => t.path === path);
-      if (!tab) return;
-      if (readOnly || tab.kind !== "rule") {
-        await write(path, tab.content);
-        return;
-      }
-      const docsTab = tabs.tabs.find((t) => t.path === docsPathFor(path));
-      const docs = docsTab && isDirty(docsTab) ? docsTab.content : undefined;
-      const content = await checkRule(path, tab.content, docs);
-      if (content !== null) await write(path, content);
+    (path: string): Promise<void> => {
+      const inFlight = savingRef.current.get(path);
+      if (inFlight) return inFlight;
+      const run = async (): Promise<void> => {
+        const tab = tabs.tabs.find((t) => t.path === path);
+        if (!tab) return;
+        if (readOnly || tab.kind !== "rule") {
+          await write(path, tab.content);
+          return;
+        }
+        const docsTab = tabs.tabs.find((t) => t.path === docsPathFor(path));
+        const docs = docsTab && isDirty(docsTab) ? docsTab.content : undefined;
+        const content = await checkRule(path, tab.content, docs, tab.blob === null);
+        if (content !== null) await write(path, content);
+      };
+      const p = run().finally(() => savingRef.current.delete(path));
+      savingRef.current.set(path, p);
+      return p;
     },
     [tabs.tabs, readOnly, write, checkRule],
   );
+
+  useEffect(() => {
+    saveRef.current = save;
+  }, [save]);
 
   // ---- commit / push ------------------------------------------------------------------------
 
