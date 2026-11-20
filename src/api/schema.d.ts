@@ -516,6 +516,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/templates/rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A new rule's check and docs from the general template, for a typed id */
+        get: operations["rule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/strip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remove the fields a rule file still leaves empty */
+        post: operations["strip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -933,6 +967,18 @@ export interface components {
             marker?: "CLEAN" | "MODIFIED" | "NEW";
             path?: string;
         };
+        RuleTemplate: {
+            checkPath?: string;
+            checkText?: string;
+            docsPath?: string;
+            docsText?: string;
+            /** @description the family directory the rule goes into */
+            family?: string;
+            /** @description the scenario suite directory of the rule */
+            scenarioDir?: string;
+            /** @description warnings that do not refuse the id: it is named elsewhere in the corpus */
+            warnings?: string[];
+        };
         Run: {
             content?: string;
             docs?: string;
@@ -1069,6 +1115,14 @@ export interface components {
             unpushed?: components["schemas"]["UnpushedInfo"];
             /** @description the answer comes from the session's own workspace; false: the session reads the shared store (every read-only session, a tag in view, an editor before the first write, which makes the workspace) */
             workspace?: boolean;
+        };
+        StripRequest: {
+            text?: string;
+        };
+        Stripped: {
+            /** Format: int32 */
+            removed?: number;
+            text?: string;
         };
         Suite: {
             directory?: string;
@@ -1888,6 +1942,53 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["Status"];
+                };
+            };
+        };
+    };
+    rule: {
+        parameters: {
+            query: {
+                id: string;
+                openIds?: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["RuleTemplate"];
+                };
+            };
+        };
+    };
+    strip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StripRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["Stripped"];
                 };
             };
         };

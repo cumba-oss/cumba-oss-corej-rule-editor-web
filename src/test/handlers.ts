@@ -83,6 +83,14 @@ export class FakeWorkspace {
   searches: Record<string, string>[] = [];
   /** How often the Explorer tree was read. */
   explorerReads = 0;
+  /** Every new-rule template request: the id and the open ids it carried. */
+  templateRequests: { id: string; openIds: string[] }[] = [];
+  /** The warnings the next template answers carry. */
+  templateWarnings: string[] = [];
+  /** Problem to answer the next template request with, then cleared. */
+  nextTemplateProblem: { status: number; code: string; detail: string } | null = null;
+  /** Every text sent to the strip. */
+  strips: string[] = [];
   /** The engine half (phase 3): analysis, catalogues, scenarios, grid, runs. */
   engine: FakeEngine = new FakeEngine(this);
 
@@ -94,6 +102,10 @@ export class FakeWorkspace {
     this.engine.reset();
     this.searches = [];
     this.explorerReads = 0;
+    this.templateRequests = [];
+    this.templateWarnings = [];
+    this.nextTemplateProblem = null;
+    this.strips = [];
     this.csrfToken = "csrf-1";
     this.sessionOpen = true;
     this.mode = "EDIT";
@@ -525,6 +537,49 @@ export class FakeWorkspace {
         if (entries.length === 0)
           return this.problem(404, "NOT_FOUND", `no directory ${path}`, { path });
         return HttpResponse.json({ path, entries, branch: this.branch, head: this.head });
+      }),
+      http.get("/api/templates/rule", ({ request }) => {
+        if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        const q = new URL(request.url).searchParams;
+        const id = q.get("id") ?? "";
+        const openIds = q.getAll("openIds");
+        this.templateRequests.push({ id, openIds });
+        if (this.nextTemplateProblem) {
+          const p = this.nextTemplateProblem;
+          this.nextTemplateProblem = null;
+          return this.problem(p.status, p.code, p.detail);
+        }
+        const family = id.slice(0, id.indexOf("-"));
+        const checkPath = `rules-src/checks/${family}/${id}.yaml`;
+        if (this.files.has(checkPath) || openIds.includes(id))
+          return this.problem(409, "RULE_EXISTS", `A rule ${id} exists: ${checkPath}.`);
+        return HttpResponse.json({
+          family,
+          checkPath,
+          checkText: `Core:\n  Id: "${id}"\n  Status:\nDescription:\n`,
+          docsPath: `rules-src/docs/${family}/${id}.yaml`,
+          docsText: `Core: "${id}"\nCitations:\n`,
+          scenarioDir: `src/test/resources/net/cumba/corej/core/ruletestsuites/${family.toLowerCase()}/${id}`,
+          warnings: this.templateWarnings,
+        });
+      }),
+      http.post("/api/templates/strip", async ({ request }) => {
+        if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
+        const { text } = (await request.json()) as { text: string };
+        this.strips.push(text);
+        // the stand-in strip: a key line with no value and nothing deeper below it
+        const lines = text.split("\n");
+        const indent = (l: string) => l.length - l.trimStart().length;
+        const kept: string[] = [];
+        let removed = 0;
+        lines.forEach((l, i) => {
+          const next = lines.slice(i + 1).find((n) => n.trim() !== "");
+          const empty =
+            /^\s*[\w-]+:\s*$/.test(l) && (next === undefined || indent(next) <= indent(l));
+          if (empty) removed++;
+          else kept.push(l);
+        });
+        return HttpResponse.json({ text: removed > 0 ? kept.join("\n") : text, removed });
       }),
       http.get("/api/files/content", ({ request }) => {
         if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");

@@ -193,30 +193,3 @@ function update(state: TabsState, path: string, fn: (tab: Tab) => Tab): TabsStat
   if (!state.tabs.some((t) => t.path === path)) return state;
   return { ...state, tabs: state.tabs.map((t) => (t.path === path ? fn(t) : t)) };
 }
-
-/** A template for a new rule, per PLAN-rule-editor §5.3 (`Core`, `Description`, `Scope`, `Check`, `Outcome`, `Standards`). */
-export function newRuleTemplate(id: string): string {
-  return [
-    "Core:",
-    `  Id: "${id}"`,
-    '  Status: "Draft"',
-    '  Version: "1"',
-    'Description: ""',
-    'Executability: "Fully Executable"',
-    "Scope:",
-    "  Domains:",
-    "    Include:",
-    '    - ""',
-    "Check:",
-    "  expression: >-",
-    "    ",
-    "Outcome:",
-    '  Message: ""',
-    "Standards:",
-    '- Organization: "CDISC"',
-    "  Standards:",
-    '  - Name: "SDTMIG"',
-    '    Version: ""',
-    "",
-  ].join("\n");
-}

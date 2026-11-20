@@ -7,7 +7,6 @@ import {
   followOutcome,
   isDirty,
   kindOf,
-  newRuleTemplate,
   ruleIdOf,
   scenarioDirOf,
   tabsReducer,
@@ -145,15 +144,5 @@ describe("tabsReducer", () => {
     expect(tabsReducer(same, { ...moved, path: DOCS })).toBe(same);
     expect(followOutcome(tab(RULE), "b2")).toBe("reload");
     expect(followOutcome(tab(RULE, "mine", "a"), null)).toBe("rebase");
-  });
-});
-
-describe("newRuleTemplate", () => {
-  it("carries the id and the required top-level keys", () => {
-    const t = newRuleTemplate("CDISC-CG9999");
-    expect(t).toContain('Id: "CDISC-CG9999"');
-    for (const key of ["Core:", "Description:", "Scope:", "Check:", "Outcome:", "Standards:"]) {
-      expect(t).toContain(key);
-    }
   });
 });

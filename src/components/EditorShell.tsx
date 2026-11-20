@@ -8,11 +8,17 @@ import type {
   DiagnosticT,
   ExplorerTreeT,
   RefKindT,
+  RuleTemplateT,
   ServiceInfoT,
   SessionInfoT,
   StatusT,
 } from "../api/types";
-import { expectationProposal, readExpectations } from "../engine/cdt";
+import {
+  expectationProposal,
+  newScenarioFromRule,
+  readExpectations,
+  scenarioColumns,
+} from "../engine/cdt";
 import { markersOf, rangeOf } from "../engine/diagnostics";
 import {
   docsPathFor,
@@ -27,13 +33,11 @@ import {
 } from "../engine/useEngine";
 import {
   activeTab,
-  CHECKS_DIR,
   dirtyTabs,
   EMPTY_TABS,
   followOutcome,
   isDirty,
   kindOf,
-  newRuleTemplate,
   ruleIdOf,
   rulePathOfId,
   scenarioDirOf,
@@ -57,8 +61,10 @@ import {
   LeaveDialog,
   PushNowDialog,
   ReauthDialog,
+  SaveCheckDialog,
   WorkspaceEvictedDialog,
   type CommitPushOutcome,
+  type SaveCheckQuestion,
 } from "./Dialogs";
 import { EditorTabs } from "./EditorTabs";
 import { Explorer } from "./Explorer";
@@ -92,6 +98,9 @@ function notifyProblem(title: string, problem: ProblemError): void {
 
 /** The id of the one "Preparing your workspace…" notification (shown, then hidden, by a save). */
 const PREPARING = "preparing-workspace";
+
+/** How long a rule's save waits for the analysis of exactly the text it writes (NR-Q6). */
+export const SAVE_ANALYSIS_WAIT_MS = 5000;
 
 /**
  * The forge refused this session's token when the server asked again (it re-checks read access
@@ -377,19 +386,30 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     [tabs.tabs, accessLost, refreshStatus],
   );
 
-  function openNewRule(family: string, id: string) {
-    const path = `${CHECKS_DIR}${family}/${id}.yaml`;
-    dispatch({
-      type: "open",
-      tab: {
-        path,
-        kind: "rule",
-        title: titleOf(path),
-        content: newRuleTemplate(id),
-        savedContent: "",
-        blob: null,
+  /**
+   * Opens a new rule from the server's general template (NR-Q2): the check, the docs sidecar and
+   * one scenario skeleton, each an unsaved tab that may be discarded alone; the check ends active.
+   */
+  function openNewRule(template: RuleTemplateT) {
+    const checkPath = template.checkPath ?? "";
+    const id = ruleIdOf(checkPath) ?? "";
+    const scenarioPath = `${template.scenarioDir ?? ""}/${id}-invalid.cdt`;
+    const opened: { path: string; kind: "rule" | "docs" | "scenario"; content: string }[] = [
+      {
+        path: scenarioPath,
+        kind: "scenario",
+        content: newScenarioFromRule(id, [], scenarioColumns(null, ["USUBJID"]), null, "violation"),
       },
-    });
+      { path: template.docsPath ?? "", kind: "docs", content: template.docsText ?? "" },
+      { path: checkPath, kind: "rule", content: template.checkText ?? "" },
+    ];
+    for (const t of opened) {
+      dispatch({
+        type: "open",
+        tab: { ...t, title: titleOf(t.path), savedContent: "", blob: null },
+      });
+    }
+    setSelectedScenarios((s) => ({ ...s, [id]: scenarioPath }));
     setNewRuleFamily(null);
   }
 
@@ -552,11 +572,12 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
 
   // ---- save ---------------------------------------------------------------------------------
 
-  // The latest `save`, for the re-authentication retry (a callback cannot name itself).
-  const saveRef = useRef<((path: string) => Promise<void>) | null>(null);
+  // The latest `write`, for the re-authentication retry (a callback cannot name itself): the
+  // retry writes what the save check settled, without asking again.
+  const saveRef = useRef<((path: string, content: string) => Promise<void>) | null>(null);
 
-  const save = useCallback(
-    async (path: string): Promise<void> => {
+  const write = useCallback(
+    async (path: string, content: string): Promise<void> => {
       const tab = tabs.tabs.find((t) => t.path === path);
       if (!tab) return;
       if (readOnly) {
@@ -569,7 +590,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       }
       const at = await refreshStatus();
       if (!at?.branch || !at.head) {
-        if (sessionLost.current) setReauthRetry(() => () => void saveRef.current?.(path));
+        if (sessionLost.current) setReauthRetry(() => () => void saveRef.current?.(path, content));
         return;
       }
       const stamp: editor.Expect = { branch: at.branch, head: at.head };
@@ -587,7 +608,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
             "Your first save on this server sets up your own copy of the repository's files. Later saves are immediate.",
         });
       }
-      const r = await editor.writeFile(path, tab.content, tab.blob, stamp);
+      const r = await editor.writeFile(path, content, tab.blob, stamp);
       if (preparing) notifications.hide(PREPARING);
       if (!r.problem) {
         dispatch({ type: "saved", path, blob: r.data.blob ?? "" });
@@ -609,7 +630,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         return;
       }
       if (p.status === 401) {
-        setReauthRetry(() => () => void saveRef.current?.(path));
+        setReauthRetry(() => () => void saveRef.current?.(path, content));
       } else if (p.code === "WORKSPACE_CAPACITY") {
         // nothing was written: the tab stays dirty and the edits stay here
         notifications.show({
@@ -684,8 +705,111 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   );
 
   useEffect(() => {
-    saveRef.current = save;
-  }, [save]);
+    saveRef.current = write;
+  }, [write]);
+
+  // ---- the save check (PLAN-feature-rule-editor-add-rule-action NR-Q6: ask once, never refuse)
+
+  const [saveQuestion, setSaveQuestion] = useState<SaveCheckQuestion | null>(null);
+  const answerRef = useRef<((value: string) => void) | null>(null);
+  const ask = useCallback(
+    (q: SaveCheckQuestion) =>
+      new Promise<string>((resolve) => {
+        answerRef.current = resolve;
+        setSaveQuestion(q);
+      }),
+    [],
+  );
+  function answer(value: string) {
+    setSaveQuestion(null);
+    const resolve = answerRef.current;
+    answerRef.current = null;
+    resolve?.(value);
+  }
+  const analysesRef = useRef(analyses);
+  useEffect(() => {
+    analysesRef.current = analyses;
+  }, [analyses]);
+
+  /**
+   * What a rule's save writes, after asking about what it still lacks — or `null` when the user
+   * cancels: empty template fields first (strip them, the default, or keep them), then the fresh
+   * analysis of exactly the text to be written (its errors, a failed analysis, or one still
+   * running after {@link SAVE_ANALYSIS_WAIT_MS}). The server never refuses such a save.
+   */
+  const checkRule = useCallback(
+    async (path: string, content: string, docs: string | undefined): Promise<string | null> => {
+      let text = content;
+      const s = await editor.stripEmpty(text);
+      const removed = s.problem ? 0 : (s.data.removed ?? 0);
+      if (!s.problem && removed > 0) {
+        const choice = await ask({
+          title: "Empty fields",
+          message: `${removed} ${removed === 1 ? "field is" : "fields are"} still empty.`,
+          choices: [
+            { label: "Remove the empty fields and save", value: "strip", primary: true },
+            { label: "Save as is", value: "keep" },
+            { label: "Cancel", value: "cancel" },
+          ],
+        });
+        if (choice !== "strip" && choice !== "keep") return null;
+        if (choice === "strip") {
+          text = s.data.text ?? text;
+          dispatch({ type: "edit", path, content: text });
+        }
+      }
+      const deadline = Date.now() + SAVE_ANALYSIS_WAIT_MS;
+      let entry = analysesRef.current[path];
+      while (statusOf(entry, text, docs) === "pending" && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+        entry = analysesRef.current[path];
+      }
+      const status = statusOf(entry, text, docs);
+      let message: string | null = null;
+      if (status === "pending") {
+        message = "The analysis is still running. Save anyway?";
+      } else if (status === "failed") {
+        message = `The rule could not be analysed (${entry?.failed ?? "unknown"}). Save anyway?`;
+      } else {
+        const errors = (entry?.analysis?.diagnostics ?? []).filter((d) => d.severity === "ERROR");
+        // one problem per distinct path; a diagnostic without a path is a problem of its own
+        const n = new Set(errors.map((d, i) => d.path ?? `#${i}`)).size;
+        if (n > 0) {
+          message = `This rule still has ${n} ${n === 1 ? "problem" : "problems"} (first: ${errors[0].message ?? errors[0].code ?? ""}). Save anyway?`;
+        }
+      }
+      if (message !== null) {
+        const choice = await ask({
+          title: "Save this rule?",
+          message,
+          choices: [
+            { label: "Save anyway", value: "save", primary: true },
+            { label: "Cancel", value: "cancel" },
+          ],
+        });
+        if (choice !== "save") return null;
+      }
+      return text;
+    },
+    [ask],
+  );
+
+  /** Save, from the button, the keyboard and every other path: a rule passes the save check. */
+  const save = useCallback(
+    async (path: string): Promise<void> => {
+      const tab = tabs.tabs.find((t) => t.path === path);
+      if (!tab) return;
+      if (readOnly || tab.kind !== "rule") {
+        await write(path, tab.content);
+        return;
+      }
+      const docsTab = tabs.tabs.find((t) => t.path === docsPathFor(path));
+      const docs = docsTab && isDirty(docsTab) ? docsTab.content : undefined;
+      const content = await checkRule(path, tab.content, docs);
+      if (content !== null) await write(path, content);
+    },
+    [tabs.tabs, readOnly, write, checkRule],
+  );
 
   // ---- commit / push ------------------------------------------------------------------------
 
@@ -1066,7 +1190,9 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
           tree={tree}
           onOpen={(p) => void openPath(p)}
           onSearch={() => setSearchOpen(true)}
-          onNewRule={readOnly ? undefined : (family) => setNewRuleFamily(family)}
+          onNewRule={
+            readOnly || status?.refKind === "TAG" ? undefined : (family) => setNewRuleFamily(family)
+          }
         />
       </AppShell.Navbar>
       <AppShell.Main h="100vh" style={{ display: "flex", flexDirection: "column" }}>
@@ -1212,9 +1338,13 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       <NewRuleDialog
         family={newRuleFamily}
         existingIds={tree?.families?.flatMap((f) => (f.rules ?? []).map((r) => r.id ?? "")) ?? []}
+        openIds={tabs.tabs
+          .filter((t) => t.kind === "rule" && t.blob === null)
+          .map((t) => ruleIdOf(t.path) ?? "")}
         onCreate={openNewRule}
         onCancel={() => setNewRuleFamily(null)}
       />
+      <SaveCheckDialog question={saveQuestion} onChoose={answer} />
       <PushNowDialog
         opened={pushNowFor !== null}
         suggestedMessage={suggested}

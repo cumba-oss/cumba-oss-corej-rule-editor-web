@@ -16,12 +16,14 @@ import type {
   PushedT,
   RefKindT,
   RelatedT,
+  RuleTemplateT,
   RunResultT,
   ScenariosT,
   SearchT,
   ServiceInfoT,
   SessionInfoT,
   StatusT,
+  StrippedT,
   UpdatedT,
   WrittenT,
 } from "./types";
@@ -151,6 +153,21 @@ export function writeFile(
       body: { path, content, blob: blob ?? undefined, ...expect },
     }),
   );
+}
+
+// ---- templates (PLAN-feature-rule-editor-add-rule-action) -------------------------------
+
+/**
+ * A new rule's check and docs from the server's general template, for a typed id; the ids of the
+ * unsaved tabs go along, so an id already open is refused (409 `RULE_EXISTS`) like a taken one.
+ */
+export function ruleTemplate(id: string, openIds: string[]): Promise<ApiResult<RuleTemplateT>> {
+  return call(api.GET("/api/templates/rule", { params: { query: { id, openIds } } }));
+}
+
+/** The text without the fields still empty, and how many it lost. */
+export function stripEmpty(text: string): Promise<ApiResult<StrippedT>> {
+  return call(api.POST("/api/templates/strip", { body: { text } }));
 }
 
 // ---- corpus -----------------------------------------------------------------------------

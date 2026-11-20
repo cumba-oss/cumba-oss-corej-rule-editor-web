@@ -535,3 +535,49 @@ export function CloseDirtyTabDialog({ path, onDiscard, onCancel }: CloseTabProps
     </Modal>
   );
 }
+
+// ---- The save check (PLAN-feature-rule-editor-add-rule-action NR-Q6) -------------------------
+
+/** One answer of a save-check question; `primary` is the default, the one Enter takes. */
+export interface SaveCheckChoice {
+  label: string;
+  value: string;
+  primary?: boolean;
+}
+
+/** A question the save asks before writing a rule: it asks once and never refuses. */
+export interface SaveCheckQuestion {
+  title: string;
+  message: string;
+  choices: SaveCheckChoice[];
+}
+
+interface SaveCheckProps {
+  question: SaveCheckQuestion | null;
+  /** The chosen value; closing the dialog answers `cancel`. */
+  onChoose: (value: string) => void;
+}
+
+export function SaveCheckDialog({ question, onChoose }: SaveCheckProps) {
+  return (
+    <Modal opened={question !== null} onClose={() => onChoose("cancel")} title={question?.title}>
+      {question && (
+        <Stack gap="sm">
+          <Text size="sm">{question.message}</Text>
+          <Group justify="flex-end">
+            {question.choices.map((c) => (
+              <Button
+                key={c.value}
+                variant={c.primary ? "filled" : "default"}
+                data-autofocus={c.primary ? true : undefined}
+                onClick={() => onChoose(c.value)}
+              >
+                {c.label}
+              </Button>
+            ))}
+          </Group>
+        </Stack>
+      )}
+    </Modal>
+  );
+}

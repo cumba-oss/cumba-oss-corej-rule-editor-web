@@ -217,8 +217,11 @@ describe("EditorShell — open, edit, save, push", () => {
     await user.click(await screen.findByLabelText("New rule in FDA"));
     await user.type(screen.getByLabelText("Rule id"), "SD9999");
     await user.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByRole("tab", { name: "FDA-SD9999.yaml" })).toHaveTextContent("●");
+    const tab = (await screen.findAllByRole("tab", { name: /FDA-SD9999\.yaml/ }))[0];
+    expect(tab).toHaveTextContent("●");
     await saveActive(user);
+    // the server's template still has empty fields: keep them this time
+    await user.click(await screen.findByRole("button", { name: "Save as is" }));
     await screen.findByText("Saved — push now?");
     const put = fake.mutations.find((m) => m.method === "PUT")!;
     expect(put.body).toMatchObject({ path: "rules-src/checks/FDA/FDA-SD9999.yaml" });
