@@ -260,7 +260,7 @@ describe("docker/20-cumba-api-base.envsh", () => {
 });
 
 describe("in the image's entrypoint", () => {
-  /** The image's own names in /docker-entrypoint.d (nginx:1.27-alpine, measured 2026-11-13). */
+  /** The image's own names in /docker-entrypoint.d (nginx:1.30.7-alpine, measured 2026-11-19). */
   const IMAGE = [
     "10-listen-on-ipv6-by-default.sh",
     "15-local-resolvers.envsh",
@@ -287,7 +287,7 @@ describe("in the image's entrypoint", () => {
   });
 
   /**
-   * The image's /docker-entrypoint.sh loop (nginx:1.27-alpine, logging dropped) over a directory
+   * The image's /docker-entrypoint.sh loop (nginx:1.30.7-alpine, logging dropped) over a directory
    * holding: the image's set -eu resolver step, this script, the real upstream check, and the
    * image's envsubst step rendering docker/nginx.conf - so what reaches the CSP is measured.
    */
@@ -311,7 +311,7 @@ describe("in the image's entrypoint", () => {
         "#!/bin/sh",
         "set -e",
         'filter="${NGINX_ENVSUBST_FILTER:-}"',
-        `defined_envs=$(printf '\${%s} ' $(awk "END { for (name in ENVIRON) { print ( name ~ /\${filter}/ ) ? name : \\"\\" } }" < /dev/null ))`,
+        `defined_envs=$(printf '\${%s} ' $(awk -v filter="$filter" 'END { for (name in ENVIRON) { print ( name ~ filter ) ? name : "" } }' < /dev/null))`,
         `envsubst "$defined_envs" < "${path.join(REPO, "docker/nginx.conf")}" > "${conf}"`,
       ].join("\n") + "\n",
     );
