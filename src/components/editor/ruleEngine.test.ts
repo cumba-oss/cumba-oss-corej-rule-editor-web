@@ -9,6 +9,7 @@ import { ruleCompletionSource, scopeAxisValues } from "./ruleCompletion";
 import {
   bindingExpression,
   expansionOf,
+  legAt,
   renderTooltip,
   resolveScopeValue,
   tokenAt,
@@ -548,5 +549,73 @@ describe("jsonFold", () => {
     expect(matchingBracket(text, 6)).toBe(13);
     expect(matchingBracket("[1, 2", 0)).toBe(-1);
     expect(matchingBracket('{"a": "x\\"y"}', 0)).toBe(12);
+  });
+});
+
+describe("a leg's own Scope (P51: one id, a Scope per version)", () => {
+  const LEGGED = [
+    "Scope:",
+    "  Domains:",
+    "    Include:",
+    '    - "AE"',
+    "Standards:",
+    '- Organization: "CDISC"',
+    "  Standards:",
+    '  - Name: "SDTMIG"',
+    '    Version: "3.4"',
+    "    Scope:",
+    "      Domains:",
+    "        Include:",
+    '        - "TS"',
+    '  - Name: "SDTMIG"',
+    '    Version: "3.3"',
+    "",
+  ].join("\n");
+  const V34 = "standards/sdtmig/3-4";
+  const V33 = "standards/sdtmig/3-3";
+  const leg = { path: "/Standards/0/Standards/0/Scope", product: V34 };
+  const legged: EngineContext = {
+    ...context,
+    analysis: {
+      ...analysis,
+      scope: {
+        products: [V34, V33],
+        missingProducts: [V33],
+        datasets: [
+          { product: V34, name: "AE", datasetClass: "EVENTS", inScope: false },
+          { product: V34, name: "TS", datasetClass: "TRIAL DESIGN", inScope: true },
+        ],
+        variables: [],
+        legs: [leg],
+      },
+    },
+  };
+  const at = (needle: string, offset = 1) => LEGGED.indexOf(needle) + offset;
+
+  it("finds the leg a position is in, and none outside every leg", () => {
+    expect(legAt(LEGGED, at('"TS"'), legged)).toEqual(leg);
+    expect(legAt(LEGGED, at("    Scope:", 5), legged)).toEqual(leg);
+    expect(legAt(LEGGED, at('"AE"'), legged)).toBeNull();
+    expect(legAt(LEGGED, at('"3.3"'), legged)).toBeNull();
+    expect(legAt(LEGGED, at('"TS"'), context)).toBeNull();
+  });
+
+  it("the rule's Scope key lists the products no leg overrides; a leg's its own", () => {
+    expect(tooltipAt(LEGGED, at("Scope:"), legged)?.content?.lines).toEqual([
+      "Which datasets the rule is ABOUT",
+      `In scope at ${V33}: not in the metadata store`,
+    ]);
+    const own = tooltipAt(LEGGED, at("    Scope:", 5), legged)?.content?.lines ?? [];
+    expect(own[own.length - 1]).toBe(`In scope at ${V34} (1): TS`);
+  });
+
+  it("a value inside a leg's Scope resolves in its product only", () => {
+    expect(tooltipAt(LEGGED, at('"TS"'), legged)?.content).toEqual({
+      title: "TS resolves to",
+      lines: [`TS (TRIAL DESIGN) — ${V34}`],
+    });
+    // the rule's own AE is judged in 3.3 only, which the store does not hold
+    expect(resolveScopeValue(legged, "AE").map((d) => d.name)).toEqual([]);
+    expect(resolveScopeValue(legged, "ALL", leg).map((d) => d.name)).toEqual(["TS"]);
   });
 });

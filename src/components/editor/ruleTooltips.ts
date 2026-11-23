@@ -1,7 +1,8 @@
 import { hoverTooltip, type Tooltip } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
-import type { CodelistHitT, ScopeDatasetT } from "../../api/types";
+import type { CodelistHitT, LegScopeT, ScopeDatasetT } from "../../api/types";
 import { descriptionAt, ITEM } from "../../engine/schemaWalk";
+import { pathToRange } from "../../util/pathToRange";
 import { parseYaml } from "../../util/yaml";
 import {
   describeVariable,
@@ -87,10 +88,45 @@ function datasetLine(d: ScopeDatasetT): string {
   return `${d.name}${d.datasetClass ? ` (${d.datasetClass})` : ""} — ${d.product}`;
 }
 
-/** The in-scope datasets a Scope value (a domain, class, dataset name or ALL) resolves to. */
-export function resolveScopeValue(ctx: EngineContext, value: string): ScopeDatasetT[] {
+/**
+ * The products a `Scope` block is judged in: a leg's own `Scope` (P51, one id with a `Scope` per
+ * version) its leg's product; the rule's `Scope` every product no leg carries its own for. `null`
+ * (every product) when no leg carries one.
+ */
+function scopeProducts(ctx: EngineContext, leg: LegScopeT | null): Set<string> | null {
+  const legs = ctx.analysis?.scope?.legs ?? [];
+  if (leg) return new Set([leg.product ?? ""]);
+  if (legs.length === 0) return null;
+  const own = new Set(legs.map((l) => l.product ?? ""));
+  return new Set((ctx.analysis?.scope?.products ?? []).filter((p) => !own.has(p)));
+}
+
+/**
+ * The leg whose own `Scope` block the position is in (its `Standards[].Standards[]` entry holds
+ * `pos`), or `null` — a position outside every leg, or an analysis naming no leg.
+ */
+export function legAt(doc: string, pos: number, ctx: EngineContext): LegScopeT | null {
+  for (const leg of ctx.analysis?.scope?.legs ?? []) {
+    const range = pathToRange(doc, (leg.path ?? "").replace(/\/Scope$/, ""));
+    if (range && range[0] <= pos && pos <= range[1]) return leg;
+  }
+  return null;
+}
+
+/**
+ * The in-scope datasets a Scope value (a domain, class, dataset name or ALL) resolves to — of the
+ * rule's `Scope`, or with `leg` of that leg's own `Scope` (its product's datasets only).
+ */
+export function resolveScopeValue(
+  ctx: EngineContext,
+  value: string,
+  leg: LegScopeT | null = null,
+): ScopeDatasetT[] {
   const upper = value.toUpperCase();
-  const inScope = (ctx.analysis?.scope?.datasets ?? []).filter((d) => d.inScope);
+  const products = scopeProducts(ctx, leg);
+  const inScope = (ctx.analysis?.scope?.datasets ?? []).filter(
+    (d) => d.inScope && (products === null || products.has(d.product ?? "")),
+  );
   if (upper === "ALL") return inScope;
   return inScope.filter(
     (d) =>
@@ -98,6 +134,45 @@ export function resolveScopeValue(ctx: EngineContext, value: string): ScopeDatas
       (d.datasetClass ?? "").toUpperCase() === upper ||
       (d.dataStructure ?? "").toUpperCase() === upper,
   );
+}
+
+/** A YAML path inside a leg's own `Scope`: `Standards[].Standards[].Scope…`. */
+function legScopePath(path: string[]): boolean {
+  return (
+    path[0] === "Standards" &&
+    path[1] === ITEM &&
+    path[2] === "Standards" &&
+    path[3] === ITEM &&
+    path[4] === "Scope"
+  );
+}
+
+/**
+ * The "In scope" lines of a `Scope` key: one line for a rule whose `Scope` every product shares;
+ * per product when a leg carries its own `Scope` (one id, a `Scope` per version) — the rule's
+ * `Scope` lists the products no leg overrides, a leg's `Scope` its own product.
+ */
+function inScopeLines(ctx: EngineContext, leg: LegScopeT | null): string[] {
+  const datasets = (ctx.analysis?.scope?.datasets ?? []).filter((d) => d.inScope);
+  const products = scopeProducts(ctx, leg);
+  if (products === null) {
+    return [
+      datasets.length
+        ? `In scope (${datasets.length}): ${datasets.map((d) => d.name).join(", ")}`
+        : "In scope: nothing resolved (no analysis or no store)",
+    ];
+  }
+  const lines: string[] = [];
+  for (const product of products) {
+    const names = datasets.filter((d) => d.product === product).map((d) => d.name);
+    const missing = (ctx.analysis?.scope?.missingProducts ?? []).includes(product);
+    lines.push(
+      missing
+        ? `In scope at ${product}: not in the metadata store`
+        : `In scope at ${product} (${names.length}): ${names.join(", ") || "nothing"}`,
+    );
+  }
+  return lines.length ? lines : ["In scope: every product's leg carries its own Scope"];
 }
 
 function codelistContent(id: string, lookup: CodelistHitT[]): TooltipContent | null {
@@ -167,13 +242,9 @@ export function tooltipAt(doc: string, pos: number, ctx: EngineContext): Tooltip
     const lines: string[] = [];
     const description = ctx.schema ? descriptionAt(ctx.schema, path) : null;
     if (description) lines.push(description);
-    if (text === "Scope" || cursor.path[0] === "Scope") {
-      const resolved = (ctx.analysis?.scope?.datasets ?? []).filter((d) => d.inScope);
-      lines.push(
-        resolved.length
-          ? `In scope (${resolved.length}): ${resolved.map((d) => d.name).join(", ")}`
-          : "In scope: nothing resolved (no analysis or no store)",
-      );
+    const leg = legScopePath(path) ? legAt(doc, from, ctx) : null;
+    if (text === "Scope" || cursor.path[0] === "Scope" || leg) {
+      lines.push(...inScopeLines(ctx, leg));
     }
     return lines.length ? spec({ title: path.join("."), lines }) : null;
   }
@@ -189,8 +260,9 @@ export function tooltipAt(doc: string, pos: number, ctx: EngineContext): Tooltip
     });
   }
   const listItem = cursor.kind === "key" && cursor.path[cursor.path.length - 1] === ITEM;
-  if (cursor.path[0] === "Scope" && (cursor.kind === "value" || listItem)) {
-    const resolved = resolveScopeValue(ctx, text.replace(/^"|"$/g, ""));
+  const valueLeg = legScopePath(cursor.path) ? legAt(doc, from, ctx) : null;
+  if ((cursor.path[0] === "Scope" || valueLeg) && (cursor.kind === "value" || listItem)) {
+    const resolved = resolveScopeValue(ctx, text.replace(/^"|"$/g, ""), valueLeg);
     return spec({
       title: `${text} resolves to`,
       lines: resolved.length

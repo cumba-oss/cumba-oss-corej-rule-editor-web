@@ -55,6 +55,7 @@ export type DerivedT = Schemas["Derived"];
 export type OutputVariablesT = Schemas["OutputVariables"];
 export type ScopeT = Schemas["Scope"];
 export type ScopeDatasetT = Schemas["ScopeDataset"];
+export type LegScopeT = Schemas["LegScope"];
 export type VariableT = Schemas["Variable"];
 export type VariableRefT = Schemas["VariableRef"];
 export type FunctionsT = Schemas["Functions"];

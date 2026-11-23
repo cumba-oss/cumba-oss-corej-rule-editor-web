@@ -881,6 +881,10 @@ export interface components {
             name?: string;
             variables?: components["schemas"]["Variable"][];
         };
+        LegScope: {
+            path?: string;
+            product?: string;
+        };
         LoginRequest: {
             /**
              * @description the forge login name
@@ -1038,6 +1042,7 @@ export interface components {
         };
         Scope: {
             datasets?: components["schemas"]["ScopeDataset"][];
+            legs?: components["schemas"]["LegScope"][];
             missingProducts?: string[];
             products?: string[];
             variables?: components["schemas"]["Variable"][];
