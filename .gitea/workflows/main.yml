@@ -30,7 +30,7 @@ jobs:
     # the internal twin and this repo's .github lane both use; the whole gate is ~30 s.
     timeout-minutes: 30
     container:
-      image: ${{ vars.DOCKER_REGISTRY_HOSTNAME }}/maven-with-nodejs:3.10-eclipse-temurin-25
+      image: ${{ vars.DOCKER_REGISTRY_HOSTNAME }}/cumba-ci-nonroot:mvn3.10-jdk25
     defaults:
       run:
         shell: bash
@@ -67,6 +67,17 @@ jobs:
           #    and it fails loudly outside a usable checkout rather than skipping.
           fetch-depth: 0
 
+      # The build runs as the image's non-root user (PLAN-ci-non-root-container, meta repo): a
+      # test that expects a permission refusal means nothing as root, and a root run skips
+      # them. Identical in every build job - check_ci_report_steps.py (meta repo) guards it.
+      - name: Runs as the non-root CI user
+        run: |
+          echo "uid=$(id -u) gid=$(id -g) user=$(id -un) HOME=$HOME workspace=$PWD"
+          if [ "$(id -u)" = 0 ]; then echo "::error::the build job runs as root - use the cumba-ci-nonroot image"; exit 1; fi
+          for d in "$HOME" "$HOME/.m2/repository" "$HOME/.pitest-history" "$PWD"; do
+            [ -w "$d" ] || { echo "::error::$d is not writable for $(id -un)"; exit 1; }
+          done
+
       # Maven deps and plugins are needed from the very first Maven pass, so
       # restore at the top. Saved in a separate `if: always()` step at the end
       # of the job (not the combined actions/cache@v4), so a run that downloads
@@ -80,9 +91,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: ${{ runner.os }}-ci1000-maven-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            ${{ runner.os }}-maven-
+            ${{ runner.os }}-ci1000-maven-
 
       # Cache the npm CONTENT-ADDRESSABLE store, not node_modules: `npm ci` deletes
       # node_modules outright, so caching it saves nothing.
@@ -90,9 +101,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}
+          key: ${{ runner.os }}-ci1000-npm-${{ hashFiles('package-lock.json') }}
           restore-keys: |
-            ${{ runner.os }}-npm-
+            ${{ runner.os }}-ci1000-npm-
 
       - name: Resolve version
         id: ver
@@ -210,14 +221,14 @@ jobs:
           ZSTD_CLEVEL: 1
         with:
           path: ~/.m2/repository
-          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          key: ${{ runner.os }}-ci1000-maven-${{ hashFiles('**/pom.xml') }}
 
       - name: Save npm cache
         uses: actions/cache/save@v4
         if: always()
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}
+          key: ${{ runner.os }}-ci1000-npm-${{ hashFiles('package-lock.json') }}
 
   # Cut the release LAST — only after the gate passed. A separate job (rather than a
   # step in `build`) is what makes that ordering a hard guarantee.
@@ -229,7 +240,7 @@ jobs:
       # The JS actions below (download-artifact, gitea-release-action) need a node
       # runtime; the bare runner host has none. Reuse the node-bearing build image —
       # heavier than needed, but already pullable, no new dependency.
-      image: ${{ vars.DOCKER_REGISTRY_HOSTNAME }}/maven-with-nodejs:3.10-eclipse-temurin-25
+      image: ${{ vars.DOCKER_REGISTRY_HOSTNAME }}/cumba-ci:mvn3.10-jdk25
     # ⛔ bash, EXPLICITLY. Gitea's act_runner defaults a job's steps to `sh -e`, which is
     # dash — it has no `pipefail` and no `shopt`, both of which the signing steps below
     # use. GitHub defaults to bash, so this divergence is invisible in the .github file
