@@ -50,9 +50,12 @@ export function session(): Promise<ApiResult<SessionInfoT>> {
 /**
  * Logs in. The server changes the session id at login; whether the CSRF token survives that
  * change is the server's business, so the client never relies on either — it drops its cached
- * token and re-reads it with the next mutating request.
+ * token and re-reads it with the next mutating request. It drops it BEFORE the login too: a
+ * re-login follows a session that ended (timed out, or ended at the session limit), and the
+ * cached token died with it — posting it would answer `403 CSRF` (PLAN-feature-rule-editor-session-limits T2).
  */
 export async function login(loginName: string, token: string): Promise<ApiResult<SessionInfoT>> {
+  resetCsrf();
   const result = await call(api.POST("/api/session/login", { body: { login: loginName, token } }));
   resetCsrf();
   return result;

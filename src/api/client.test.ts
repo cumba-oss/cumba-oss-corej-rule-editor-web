@@ -70,6 +70,16 @@ describe("CSRF middleware", () => {
     expect(logoutCall.csrf).not.toBe("csrf-1");
   });
 
+  it("re-reads the token before a re-login: the cached one died with the ended session", async () => {
+    await editor.commit("m", { branch: "feature/x", head: "aaaa111" }); // caches csrf-1
+    // the session ended (idle timeout, or the session limit); the server's next session has
+    // another token, and the re-login must not post the dead one
+    fake.csrfToken = "csrf-after-the-session-ended";
+    const again = await editor.login("alice", "t");
+    expect(again.problem).toBeUndefined();
+    expect(again.data?.login).toBe("alice");
+  });
+
   it("does not cache a failed token fetch", async () => {
     resetCsrf();
     server.use(http.get("/api/session/csrf", () => HttpResponse.error(), { once: true }));
