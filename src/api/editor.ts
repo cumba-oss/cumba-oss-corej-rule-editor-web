@@ -1,4 +1,4 @@
-import { api, call, resetCsrf, type ApiResult } from "./client";
+import { api, call, forgetSessionEviction, resetCsrf, type ApiResult } from "./client";
 import type {
   AnalysedT,
   BranchesT,
@@ -58,6 +58,7 @@ export async function login(loginName: string, token: string): Promise<ApiResult
   resetCsrf();
   const result = await call(api.POST("/api/session/login", { body: { login: loginName, token } }));
   resetCsrf();
+  if (!result.problem) forgetSessionEviction();
   return result;
 }
 

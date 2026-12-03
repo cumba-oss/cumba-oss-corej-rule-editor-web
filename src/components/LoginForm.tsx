@@ -18,6 +18,9 @@ interface Props {
  */
 function sessionsFullText(problem: ProblemError): string {
   const limit = typeof problem.extra.limit === "number" ? ` (${problem.extra.limit})` : "";
+  if (problem.extra.scope === "USER") {
+    return `You already hold the most sessions one user may${limit}, and each is still logging in — try again shortly.`;
+  }
   switch (problem.extra.mode) {
     case "READ_ONLY":
       return `The server already holds the most read-only sessions it allows${limit} — try again later.`;

@@ -79,6 +79,10 @@ describe("loginProblemText", () => {
     expect(full({})).toBe(
       "The server already holds the most sessions it allows — try again later.",
     );
+    // the per-user cap's refusal names the user's limit, not the server's (T2 lane 2 L1)
+    expect(full({ mode: "EDIT", limit: 2, scope: "USER" })).toBe(
+      "You already hold the most sessions one user may (2), and each is still logging in — try again shortly.",
+    );
   });
 });
 

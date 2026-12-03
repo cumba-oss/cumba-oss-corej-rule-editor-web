@@ -4,6 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 import { renderWithProviders } from "../test/renderWithProviders";
 import { fake } from "../test/handlers";
+import { server } from "../test/server";
+import { http } from "msw";
+import * as editor from "../api/editor";
 import type { SessionInfoT } from "../api/types";
 import { docsPathOf, EditorShell, suggestMessage } from "./EditorShell";
 
@@ -339,6 +342,31 @@ describe("EditorShell — concurrency and session problems on save", () => {
     expect(screen.getByText(/more sessions than one user may hold/)).toBeInTheDocument();
     expect(onLoggedOut).not.toHaveBeenCalled();
     expect(bufferText(container)).toContain("# twice");
+  });
+
+  it("names the session limit when another request saw SESSION_EVICTED first (T2 lane 2)", async () => {
+    const user = userEvent.setup();
+    const { container, onLoggedOut } = renderShell();
+    await openRule(user);
+    editBuffer(container, "# analysed first\n");
+    // the ended session's first request is an analysis (or a file read): it takes the one
+    // SESSION_EVICTED; the save's status read then answers UNAUTHENTICATED
+    fake.sessionOpen = false;
+    server.use(
+      http.get(
+        "/api/files/content",
+        () => fake.problem(401, "SESSION_EVICTED", "ended", { mode: "EDIT", reason: "EDIT_LIMIT" }),
+        { once: true },
+      ),
+    );
+    expect((await editor.readFile("rules-src/checks/CDISC/OTHER.yaml")).problem?.code).toBe(
+      "SESSION_EVICTED",
+    );
+    await saveActive(user);
+    expect(await screen.findByText("Session ended by the session limit")).toBeInTheDocument();
+    expect(screen.getByText(/idle when another author logged in/)).toBeInTheDocument();
+    expect(onLoggedOut).not.toHaveBeenCalled();
+    expect(bufferText(container)).toContain("# analysed first");
   });
 
   it("a save's own 401 SESSION_EVICTED also opens the session-limit dialog", async () => {

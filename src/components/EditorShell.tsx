@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AppShell, Box, Button, Group, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import type { ProblemError } from "../api/client";
+import { sessionEviction, type ProblemError } from "../api/client";
 import * as editor from "../api/editor";
 import type {
   ChangedFileT,
@@ -603,7 +603,8 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       if (!at?.branch || !at.head) {
         const lost = sessionLost.current;
         if (lost) {
-          setReauthReason(lost);
+          // the request that saw SESSION_EVICTED may have been another one (an analysis)
+          setReauthReason(sessionEviction() ?? lost);
           setReauthRetry(() => () => void saveRef.current?.(path));
         }
         return;
@@ -646,7 +647,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         return;
       }
       if (p.status === 401) {
-        setReauthReason(p);
+        setReauthReason(sessionEviction() ?? p);
         setReauthRetry(() => () => void saveRef.current?.(path));
       } else if (p.code === "WORKSPACE_CAPACITY") {
         // nothing was written: the tab stays dirty and the edits stay here

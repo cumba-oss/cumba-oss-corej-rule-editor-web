@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { server } from "./server";
 import { fake } from "./handlers";
 import { notifications } from "@mantine/notifications";
-import { resetCsrf } from "../api/client";
+import { forgetSessionEviction, resetCsrf } from "../api/client";
 import { configure } from "@testing-library/react";
 
 // waitFor / findBy wait 3 s instead of 1 s: a loaded runner (CI, a busy sandbox) stretches the
@@ -54,6 +54,7 @@ beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 beforeEach(() => {
   fake.reset();
   resetCsrf();
+  forgetSessionEviction();
 });
 afterEach(() => {
   server.resetHandlers();

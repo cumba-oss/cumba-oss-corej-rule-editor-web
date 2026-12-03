@@ -150,12 +150,34 @@ export type ApiResult<T> =
  * A thrown fetch error (network down, CSRF fetch failed) becomes a `NETWORK` problem so no
  * caller needs a try/catch.
  */
+/**
+ * The last `401 SESSION_EVICTED` any call answered, kept until a login succeeds. The server answers
+ * it once, to whichever request of the ended session comes first — usually an analysis while the
+ * author types — so the re-authentication dialog asks here why the session ended instead of
+ * trusting the request that opened it (PLAN-feature-rule-editor-session-limits T2).
+ */
+let lastEviction: ProblemError | null = null;
+
+/** The last `401 SESSION_EVICTED` since the last successful login, or null. */
+export function sessionEviction(): ProblemError | null {
+  return lastEviction;
+}
+
+/** Forget the last `SESSION_EVICTED`: a login succeeded, the new session is another one. */
+export function forgetSessionEviction(): void {
+  lastEviction = null;
+}
+
 export async function call<T>(
   request: Promise<{ data?: T; error?: unknown; response: Response }>,
 ): Promise<ApiResult<T>> {
   try {
     const { data, error, response } = await request;
-    if (!response.ok) return { problem: toProblem(error, response) };
+    if (!response.ok) {
+      const problem = toProblem(error, response);
+      if (problem.status === 401 && problem.code === "SESSION_EVICTED") lastEviction = problem;
+      return { problem };
+    }
     return { data: data as T };
   } catch (e) {
     return {
