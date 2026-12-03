@@ -11,6 +11,23 @@ interface Props {
   submitLabel?: string;
 }
 
+/**
+ * The server-wide session cap refused the login (`503 SESSIONS_FULL`, extras `mode` and `limit`):
+ * read-only logins are refused at the cap; an edit login is refused only when no edit session has
+ * been idle long enough to be ended.
+ */
+function sessionsFullText(problem: ProblemError): string {
+  const limit = typeof problem.extra.limit === "number" ? ` (${problem.extra.limit})` : "";
+  switch (problem.extra.mode) {
+    case "READ_ONLY":
+      return `The server already holds the most read-only sessions it allows${limit} — try again later.`;
+    case "EDIT":
+      return `The server already holds the most edit sessions it allows${limit}, and none has been idle long enough to be ended — try again later, or ask the administrator.`;
+    default:
+      return `The server already holds the most sessions it allows${limit} — try again later.`;
+  }
+}
+
 /** Why a login was refused, worded from the problem code (rest README § The API). */
 export function loginProblemText(problem: ProblemError): string {
   switch (problem.code) {
@@ -22,6 +39,8 @@ export function loginProblemText(problem: ProblemError): string {
       return "The session token expired — reload the page and try again.";
     case "RATE_LIMITED":
       return "Too many login attempts from here — wait a minute and try again.";
+    case "SESSIONS_FULL":
+      return sessionsFullText(problem);
     default:
       return problem.detail;
   }

@@ -66,6 +66,20 @@ describe("loginProblemText", () => {
     );
     expect(loginProblemText({ ...base, code: "OTHER" })).toBe("d");
   });
+
+  it("words SESSIONS_FULL by the refused mode, naming the limit", () => {
+    const full = (extra: Record<string, unknown>) =>
+      loginProblemText({ status: 503, code: "SESSIONS_FULL", detail: "server words", extra });
+    expect(full({ mode: "READ_ONLY", limit: 20 })).toBe(
+      "The server already holds the most read-only sessions it allows (20) — try again later.",
+    );
+    expect(full({ mode: "EDIT", limit: 5 })).toBe(
+      "The server already holds the most edit sessions it allows (5), and none has been idle long enough to be ended — try again later, or ask the administrator.",
+    );
+    expect(full({})).toBe(
+      "The server already holds the most sessions it allows — try again later.",
+    );
+  });
 });
 
 describe("LoginView", () => {

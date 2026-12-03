@@ -284,6 +284,80 @@ describe("EditorShell — concurrency and session problems on save", () => {
     expect(puts[0].csrf).toBe(fake.csrfToken);
   });
 
+  it("401 SESSION_EVICTED keeps the dirty buffer through the re-login and retries the save (H2)", async () => {
+    const user = userEvent.setup();
+    const { container, onSession, onLoggedOut } = renderShell();
+    await openRule(user);
+    editBuffer(container, "# evicted\n");
+    // the server ended this idle session at its edit cap: the next status read answers
+    // SESSION_EVICTED once, afterwards UNAUTHENTICATED (the session is gone)
+    fake.onStatus = () => {
+      fake.onStatus = null;
+      fake.sessionOpen = false;
+      return fake.problem(401, "SESSION_EVICTED", "ended", { mode: "EDIT", reason: "EDIT_LIMIT" });
+    };
+    await saveActive(user);
+    expect(await screen.findByText("Session ended by the session limit")).toBeInTheDocument();
+    expect(screen.getByText(/idle when another author logged in/)).toBeInTheDocument();
+    // never the logged-out path, and the buffer is still here and still dirty
+    expect(onLoggedOut).not.toHaveBeenCalled();
+    expect(screen.queryByText("Access to the repository ended")).not.toBeInTheDocument();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    expect(bufferText(container)).toContain("# evicted");
+    expect(fake.mutations.filter((m) => m.method === "PUT")).toHaveLength(0);
+    await user.type(screen.getByLabelText("Personal access token"), "tok");
+    await user.click(screen.getByRole("button", { name: "Log in and retry" }));
+    expect(await screen.findByText("Saved — push now?")).toBeInTheDocument();
+    expect(onSession).toHaveBeenCalled();
+    expect(onLoggedOut).not.toHaveBeenCalled();
+    const puts = fake.mutations.filter((m) => m.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0].csrf).toBe(fake.csrfToken);
+    expect(puts[0].body).toMatchObject({ content: expect.stringContaining("# evicted") });
+    expect(fake.files.get(RULE)!.content).toContain("# evicted");
+  });
+
+  it("the session-limit reason survives a later UNAUTHENTICATED read of the same session", async () => {
+    const user = userEvent.setup();
+    const { container, onLoggedOut } = renderShell();
+    await openRule(user);
+    editBuffer(container, "# twice\n");
+    fake.onStatus = () => {
+      fake.onStatus = null;
+      fake.sessionOpen = false;
+      return fake.problem(401, "SESSION_EVICTED", "ended", { mode: "EDIT", reason: "USER_LIMIT" });
+    };
+    await saveActive(user);
+    expect(await screen.findByText("Session ended by the session limit")).toBeInTheDocument();
+    // dismissed: the next save reads the status again, which now answers UNAUTHENTICATED
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByText("Session ended by the session limit")).not.toBeInTheDocument(),
+    );
+    await saveActive(user);
+    expect(await screen.findByText("Session ended by the session limit")).toBeInTheDocument();
+    expect(screen.getByText(/more sessions than one user may hold/)).toBeInTheDocument();
+    expect(onLoggedOut).not.toHaveBeenCalled();
+    expect(bufferText(container)).toContain("# twice");
+  });
+
+  it("a save's own 401 SESSION_EVICTED also opens the session-limit dialog", async () => {
+    const user = userEvent.setup();
+    const { container, onLoggedOut } = renderShell();
+    await openRule(user);
+    editBuffer(container, "# late\n");
+    fake.nextWriteProblem = {
+      status: 401,
+      code: "SESSION_EVICTED",
+      extra: { mode: "EDIT", reason: "USER_LIMIT" },
+    };
+    await saveActive(user);
+    expect(await screen.findByText("Session ended by the session limit")).toBeInTheDocument();
+    expect(screen.getByText(/more sessions than one user may hold/)).toBeInTheDocument();
+    expect(onLoggedOut).not.toHaveBeenCalled();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+  });
+
   it("409 STALE rebases the tab on the current file, keeps the edit, and the next save succeeds", async () => {
     const user = userEvent.setup();
     const { container } = renderShell();

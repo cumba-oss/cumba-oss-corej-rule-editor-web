@@ -154,6 +154,8 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const [dirtyTree, setDirtyTree] = useState<DirtyTree | null>(null);
   const [leave, setLeave] = useState<Leave | null>(null);
   const [reauthRetry, setReauthRetry] = useState<(() => void) | null>(null);
+  /** The 401 that lost the session, for the dialog's wording (`SESSION_EVICTED` names the limit). */
+  const [reauthReason, setReauthReason] = useState<ProblemError | null>(null);
   /** The branch the removed workspace was on, while the user decides where a refused save goes. */
   const [evictedTo, setEvictedTo] = useState<string | null>(null);
   const [closingDirty, setClosingDirty] = useState<string | null>(null);
@@ -172,8 +174,12 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
 
   // `.then` rather than `await`: the state updates happen in the callbacks, never synchronously
   // in the calling effect (react-hooks/set-state-in-effect).
-  /** Set when the last status read answered 401: the session expired (§5.2, review L4). */
-  const sessionLost = useRef(false);
+  /**
+   * The 401 the last status read answered, null when it did not: the session expired (§5.2,
+   * review L4) or the server ended it at its session limit (`SESSION_EVICTED`). Either way the
+   * `ReauthDialog` path, buffers kept — never the logged-out path of `FORGE_REFUSED` (RV-Q42-Q43 H2).
+   */
+  const sessionLost = useRef<ProblemError | null>(null);
 
   /**
    * The forge no longer lets this session read: the server ended the session. Back to the login
@@ -207,11 +213,15 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       editor.status().then((r) => {
         if (r.problem) {
           if (accessLost(r.problem)) return null;
-          sessionLost.current = r.problem.status === 401;
+          // SESSION_EVICTED is answered once; a later read of the same dead session answers
+          // UNAUTHENTICATED, which must not erase why it ended before the dialog says so
+          const prior = sessionLost.current;
+          sessionLost.current =
+            r.problem.status !== 401 ? null : prior?.code === "SESSION_EVICTED" ? prior : r.problem;
           if (!sessionLost.current) notifyProblem("Workspace status", r.problem);
           return null;
         }
-        sessionLost.current = false;
+        sessionLost.current = null;
         setStatus(r.data);
         // a view of the shared repository follows its ref: another head is other content. (A
         // workspace's head moves only by this shell's own actions, which reload what they need.)
@@ -591,7 +601,11 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       }
       const at = await refreshStatus();
       if (!at?.branch || !at.head) {
-        if (sessionLost.current) setReauthRetry(() => () => void saveRef.current?.(path));
+        const lost = sessionLost.current;
+        if (lost) {
+          setReauthReason(lost);
+          setReauthRetry(() => () => void saveRef.current?.(path));
+        }
         return;
       }
       const stamp: editor.Expect = { branch: at.branch, head: at.head };
@@ -632,6 +646,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         return;
       }
       if (p.status === 401) {
+        setReauthReason(p);
         setReauthRetry(() => () => void saveRef.current?.(path));
       } else if (p.code === "WORKSPACE_CAPACITY") {
         // nothing was written: the tab stays dirty and the edits stay here
@@ -701,6 +716,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       forgetDisk,
       setPushNowFor,
       setReauthRetry,
+      setReauthReason,
       setBranchOpen,
       setEvictedTo,
     ],
@@ -1446,6 +1462,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       <ReauthDialog
         opened={reauthRetry !== null}
         loginName={session.login ?? ""}
+        reason={reauthReason}
         onCancel={() => setReauthRetry(null)}
         onLoggedIn={(s) => {
           onSession(s);

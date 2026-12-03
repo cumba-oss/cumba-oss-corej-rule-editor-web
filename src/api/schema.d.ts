@@ -457,7 +457,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Probe the forge with a personal access token and open a session; the token decides the mode (edit needs push rights AND a pushable token); 429 RATE_LIMITED beyond the per-client login limit; rotates the CSRF token */
+        /** Probe the forge with a personal access token and open a session; the token decides the mode (edit needs push rights AND a pushable token); 429 RATE_LIMITED beyond the per-client login limit; 503 SESSIONS_FULL when the session limits refuse it (a session they end answers 401 SESSION_EVICTED once, with its mode and reason); rotates the CSRF token */
         post: operations["login"];
         delete?: never;
         options?: never;

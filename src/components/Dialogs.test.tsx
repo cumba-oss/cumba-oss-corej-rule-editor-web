@@ -12,6 +12,7 @@ import {
   retentionStatement,
   WorkspaceEvictedDialog,
   ReauthDialog,
+  reauthText,
 } from "./Dialogs";
 
 const files: ChangedFileT[] = [
@@ -382,6 +383,50 @@ describe("ReauthDialog", () => {
     await user.type(screen.getByLabelText("Personal access token"), "tok");
     await user.click(screen.getByRole("button", { name: "Log in and retry" }));
     await waitFor(() => expect(onLoggedIn).toHaveBeenCalled());
+  });
+
+  it("says a plain expiry when no reason, or another 401, is given", () => {
+    renderWithProviders(
+      <ReauthDialog
+        opened
+        loginName="alice"
+        reason={{ status: 401, code: "UNAUTHENTICATED", detail: "log in first", extra: {} }}
+        onLoggedIn={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Session expired")).toBeInTheDocument();
+    expect(screen.getByText(/^Your session expired\. Your buffers are kept/)).toBeInTheDocument();
+  });
+
+  it("names the session limit for SESSION_EVICTED, per reason", () => {
+    const evicted = (reason?: string) => ({
+      status: 401,
+      code: "SESSION_EVICTED",
+      detail: "d",
+      extra: reason ? { mode: "EDIT", reason } : { mode: "EDIT" },
+    });
+    renderWithProviders(
+      <ReauthDialog
+        opened
+        loginName="alice"
+        reason={evicted("EDIT_LIMIT")}
+        onLoggedIn={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Session ended by the session limit")).toBeInTheDocument();
+    expect(screen.getByText(/idle when another author logged in/)).toHaveTextContent(
+      /buffers are kept — log in again and the save is retried/,
+    );
+    expect(screen.queryByText("Session expired")).not.toBeInTheDocument();
+    expect(reauthText(evicted("USER_LIMIT")).text).toMatch(
+      /more sessions than one user may hold.*buffers are kept/,
+    );
+    expect(reauthText(evicted()).text).toMatch(
+      /^The server ended this session because of its session limit\. Your buffers are kept/,
+    );
+    expect(reauthText(null).title).toBe("Session expired");
   });
 });
 

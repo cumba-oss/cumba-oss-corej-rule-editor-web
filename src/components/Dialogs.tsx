@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Anchor, Button, Group, List, Modal, Stack, Text, Textarea } from "@mantine/core";
 import type { ChangedFileT, CommitInfoT, SessionInfoT } from "../api/types";
+import type { ProblemError } from "../api/client";
 import { LoginForm } from "./LoginForm";
 
 /** A list of changed files, as the dialogs name them. */
@@ -483,18 +484,47 @@ export function LeaveDialog({
 interface ReauthProps {
   opened: boolean;
   loginName: string;
+  /** Why the session was lost (the 401's problem), when known; a plain expiry otherwise. */
+  reason?: ProblemError | null;
   onLoggedIn: (session: SessionInfoT) => void;
   onCancel: () => void;
 }
 
+const KEPT = "Your buffers are kept — log in again and the save is retried.";
+
+/**
+ * The dialog's title and text: a plain expiry, or `401 SESSION_EVICTED` — the server ended an
+ * idle session because of its session limit (`reason` `USER_LIMIT`: the user opened more sessions
+ * than one user may hold; `EDIT_LIMIT`: another author logged in at the cap of edit sessions).
+ */
+export function reauthText(reason?: ProblemError | null): { title: string; text: string } {
+  if (reason?.code !== "SESSION_EVICTED") {
+    return { title: "Session expired", text: `Your session expired. ${KEPT}` };
+  }
+  const title = "Session ended by the session limit";
+  switch (reason.extra.reason) {
+    case "USER_LIMIT":
+      return {
+        title,
+        text: `The server ended this session: you opened more sessions than one user may hold, and this one was used least recently. ${KEPT}`,
+      };
+    case "EDIT_LIMIT":
+      return {
+        title,
+        text: `The server ended this session: it was idle when another author logged in, and the server already held the most edit sessions it allows. ${KEPT}`,
+      };
+    default:
+      return { title, text: `The server ended this session because of its session limit. ${KEPT}` };
+  }
+}
+
 /** A 401 on Save keeps every buffer in the browser; this dialog re-authenticates, then the save retries. */
-export function ReauthDialog({ opened, loginName, onLoggedIn, onCancel }: ReauthProps) {
+export function ReauthDialog({ opened, loginName, reason, onLoggedIn, onCancel }: ReauthProps) {
+  const { title, text } = reauthText(reason);
   return (
-    <Modal opened={opened} onClose={onCancel} title="Session expired">
+    <Modal opened={opened} onClose={onCancel} title={title}>
       <Stack gap="sm">
-        <Text size="sm">
-          Your session expired. Your buffers are kept — log in again and the save is retried.
-        </Text>
+        <Text size="sm">{text}</Text>
         <LoginForm
           initialLogin={loginName}
           onLoggedIn={onLoggedIn}
