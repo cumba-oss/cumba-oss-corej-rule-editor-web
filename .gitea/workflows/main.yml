@@ -154,7 +154,7 @@ jobs:
 
       - name: Upload Maven verify log
         if: always()
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: maven-verify-log
           path: maven-verify.log
@@ -182,7 +182,7 @@ jobs:
 
       - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: coverage-report
           path: target/ci-reports/coverage-report.tar.gz
@@ -199,7 +199,7 @@ jobs:
       # ⚠ The glob is VERSION-SCOPED, and if-no-files-found: error, because this release
       #    is the ONLY delivery this repository has.
       - name: Upload release archives
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/')
         with:
           name: release-archives
@@ -253,18 +253,19 @@ jobs:
         shell: bash
     steps:
       - name: Download release archives
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@v4
         with:
           name: release-archives
           path: release-archives
 
       # ⛔ NORMALISE THE LAYOUT — do not guess it.
       #
-      # act_runner's download-artifact does NOT collapse to the least-common-ancestor the
-      # way GitHub's does. Measured on v0.2.2: the download reported "Total number of files
-      # that will be downloaded: 2" and succeeded, and `release-archives/*.zip` STILL
-      # matched nothing — the files land under their original dist/<module>/target/ path
-      # inside release-archives/.
+      # download-artifact@v4 extracts the files relative to the least common ancestor of the
+      # uploaded paths (target/ here), so they normally land flat in release-archives/ and
+      # this step is a no-op. It stays because the layout is the uploader's business: under
+      # @v3 the files kept their target/ path and a flat glob matched nothing (measured on
+      # cumba-oss-corej-rules v0.2.2), and an upload path in another directory would nest
+      # them again.
       #
       # That is why this step exists rather than a cleverer glob: the signing loop and the
       # release action below each need a glob, they are checked by different code, and a
@@ -333,11 +334,11 @@ jobs:
         uses: actions/gitea-release-action@main
         with:
           name: "Cumba OSS Rule Editor Web ${{ needs.build.outputs.version }}"
-          # ⚠ FLAT, not `**/`. upload-artifact collapses to the least-common-ancestor and
-          #    the zip comes from one target dir, so the assets land directly in
-          #    release-archives/. The signing step above already assumes this shape; a
-          #    `**/` glob that requires ≥ 1 directory would match nothing and cut a
-          #    release with no assets WITHOUT failing the job.
+          # FLAT globs: the zip comes from one target dir, download-artifact@v4 lands it
+          #    directly in release-archives/, and the flatten step above guarantees it.
+          #    The signing step assumes the same shape, so the release attaches exactly
+          #    what was signed. (The action's glob 10 also matches `**/` on zero
+          #    directories; flat is a choice, not a workaround.)
           files: |
             release-archives/*.zip
             release-archives/*.asc
