@@ -505,12 +505,11 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     const failed: string[] = [];
     for (const [i, path] of paths.entries()) {
       const id = ruleIdOf(path) ?? path;
-      const open = tabsRef.current.tabs.find((t) => t.path === path);
-      let content: string;
+      const openTab = () => tabsRef.current.tabs.find((t) => t.path === path);
+      let open = openTab();
+      let content = "";
       let fresh: { savedContent: string; blob: string | null } | null = null;
-      if (open) {
-        content = open.content;
-      } else {
+      if (!open) {
         const r = await editor.readFile(path);
         if (r.problem) {
           if (packagesAuthLost(r.problem, () => void addRulesToPackage(pkg, paths.slice(i)))) {
@@ -519,9 +518,15 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
           failed.push(`${id} (${r.problem.detail})`);
           continue;
         }
-        content = r.data.content ?? "";
-        fresh = { savedContent: content, blob: r.data.blob ?? null };
+        // the author may have opened the rule during the read: then its buffer (and any edit
+        // made in it) gets the entry — an `open` would only activate that tab, the entry lost
+        open = openTab();
+        if (!open) {
+          content = r.data.content ?? "";
+          fresh = { savedContent: content, blob: r.data.blob ?? null };
+        }
       }
+      if (open) content = open.content;
       const outcome = addStandardsEntry(content, standard, version);
       if (outcome.kind === "present") {
         present.push(id);

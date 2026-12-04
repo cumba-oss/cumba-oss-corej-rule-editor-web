@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 import { renderWithProviders } from "../test/renderWithProviders";
 import { fake } from "../test/handlers";
+import { server } from "../test/server";
+import { http } from "msw";
 import type { SessionInfoT } from "../api/types";
 import { EditorShell } from "./EditorShell";
 
@@ -211,6 +213,46 @@ describe("EditorShell — packages", () => {
     const dialog = await screen.findByRole("dialog", { name: /Add rules to/ });
     await user.click(within(dialog).getByLabelText("CDISC-CG0270"));
     await user.click(within(dialog).getByRole("button", { name: "Open 1 with the entry" }));
+    await waitFor(() => expect(bufferText(container)).toContain('    Version: "3.4"\n'));
+    expect(bufferText(container)).toMatch(/^# mine\n/);
+  });
+
+  it("a rule the author opens while it is read gets the entry in that buffer", async () => {
+    const user = userEvent.setup();
+    fake.files.set(RULE, { content: WITH_STANDARDS, blob: "b270" });
+    const { container } = renderShell();
+    await openPackages(user);
+    await rowAction(user, "rules-cdisc-sdtmig-3-4.json", "Add existing rules…");
+    const dialog = await screen.findByRole("dialog", { name: /Add rules to/ });
+    await user.click(within(dialog).getByLabelText("CDISC-CG0270"));
+    // the add's read waits; the author opens the same rule from the Explorer meanwhile
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const reading = new Promise<void>((r) => (reached = r));
+    server.use(
+      http.get(
+        "/api/files/content",
+        async () => {
+          reached();
+          await held;
+          return undefined; // on to the fake's own answer
+        },
+        { once: true },
+      ),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Open 1 with the entry" }));
+    await reading;
+    await user.click(screen.getByRole("tab", { name: "Rules" }));
+    await user.click(await screen.findByLabelText("family CDISC"));
+    await user.click(screen.getByLabelText("rule CDISC-CG0270"));
+    await screen.findByRole("tab", { name: "CDISC-CG0270.yaml" });
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: "# mine\n" } });
+    });
+    release();
+    expect(await screen.findByText(/Added to CDISC-CG0270: unsaved/)).toBeInTheDocument();
     await waitFor(() => expect(bufferText(container)).toContain('    Version: "3.4"\n'));
     expect(bufferText(container)).toMatch(/^# mine\n/);
   });

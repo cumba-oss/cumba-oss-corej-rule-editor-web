@@ -105,16 +105,24 @@ export function addStandardsEntry(
   if (!firstItem.range || !lastItem.range) {
     return { kind: "unsupported", reason: "its Standards list has no position" };
   }
-  const dash = " ".repeat(column(inner.range[0]));
-  const key = " ".repeat(column(firstItem.range[0]));
+  const dashCol = column(inner.range[0]);
+  const keyCol = column(firstItem.range[0]);
+  const dash = " ".repeat(dashCol);
+  const key = " ".repeat(keyCol);
+  // the gap after the dash puts `Name` in the key column of the list's own items (`-   Name`)
+  const gap = " ".repeat(Math.max(1, keyCol - dashCol - 1));
+  // JSON's string form is a valid YAML double-quoted scalar: a `"` or `\` in a name stays one
+  const q = (s: string) => JSON.stringify(s);
   const leg = tigLegOf(standard);
   const lines = [
-    `${dash}- Name: "${leg ? "TIG" : standard}"`,
-    `${key}Version: "${version}"`,
-    ...(leg ? [`${key}Substandard: "${leg}"`] : []),
+    `${dash}-${gap}Name: ${q(leg ? "TIG" : standard)}`,
+    `${key}Version: ${q(version)}`,
+    ...(leg ? [`${key}Substandard: ${q(leg)}`] : []),
   ];
+  // the buffer's own line ending: a CRLF file stays CRLF
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const at = lastItem.range[1];
   const before = text.slice(0, at);
-  const lead = before.endsWith("\n") || before === "" ? "" : "\n";
-  return { kind: "added", text: `${before}${lead}${lines.join("\n")}\n${text.slice(at)}` };
+  const lead = before.endsWith("\n") || before === "" ? "" : eol;
+  return { kind: "added", text: `${before}${lead}${lines.join(eol)}${eol}${text.slice(at)}` };
 }

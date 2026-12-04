@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseDocument } from "yaml";
 import { addStandardsEntry, dashVersion, tigLegOf } from "./standardsEntry";
 
 const RULE = [
@@ -77,6 +78,46 @@ describe("addStandardsEntry", () => {
     expect(out).toEqual({
       kind: "added",
       text: `${text}\n  - Name: "SDTMIG"\n    Version: "3.3"\n`,
+    });
+  });
+
+  it("writes the entry's keys in the column of the list's own items, a wide dash included", () => {
+    const text =
+      'Standards:\n- Organization: "CDISC"\n  Standards:\n  -   Name: "SDTMIG"\n      Version: "3.3"\nScope: {}\n';
+    const out = addStandardsEntry(text, "SDTMIG", "3.4");
+    expect(out).toEqual({
+      kind: "added",
+      text: text.replace("Scope:", '  -   Name: "SDTMIG"\n      Version: "3.4"\nScope:'),
+    });
+    if (out.kind !== "added") return;
+    expect(parseDocument(out.text).errors).toHaveLength(0);
+    expect(addStandardsEntry(out.text, "SDTMIG", "3.4")).toEqual({ kind: "present" });
+  });
+
+  it("escapes a quote or a backslash in the name and the version", () => {
+    const out = addStandardsEntry(RULE, 'SDTM"IG\\x', '3.4"\\');
+    expect(out.kind).toBe("added");
+    if (out.kind !== "added") return;
+    expect(out.text).toContain('  - Name: "SDTM\\"IG\\\\x"\n    Version: "3.4\\"\\\\"\n');
+    expect(parseDocument(out.text).errors).toHaveLength(0);
+    expect(addStandardsEntry(out.text, 'SDTM"IG\\x', '3.4"\\')).toEqual({ kind: "present" });
+  });
+
+  it("keeps a CRLF buffer's line ending", () => {
+    const crlf = RULE.replace(/\n/g, "\r\n");
+    const out = addStandardsEntry(crlf, "TIG-SEND", "1.0");
+    expect(out.kind).toBe("added");
+    if (out.kind !== "added") return;
+    expect(out.text).toContain(
+      '  - Name: "TIG"\r\n    Version: "1.0"\r\n    Substandard: "SEND"\r\n',
+    );
+    expect(out.text.replace(/\r\n/g, "")).not.toContain("\n");
+    // and at the end of a file without a final line break
+    const end =
+      'Standards:\r\n- Organization: "COREJ"\r\n  Standards:\r\n  - Name: "SDTMIG"\r\n    Version: "3.4"';
+    expect(addStandardsEntry(end, "SDTMIG", "3.3")).toEqual({
+      kind: "added",
+      text: `${end}\r\n  - Name: "SDTMIG"\r\n    Version: "3.3"\r\n`,
     });
   });
 
