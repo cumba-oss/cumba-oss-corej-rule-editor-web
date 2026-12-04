@@ -6,6 +6,11 @@ import type { RuleTemplateT } from "../api/types";
 interface Props {
   /** The family the rule goes into; `null` keeps the dialog closed. */
   family: string | null;
+  /**
+   * "New rule in this package" (PLAN-feature-rule-editor-packaging): the package the template's
+   * first `Standards` entry names; absent for a plain new rule.
+   */
+  prefill?: { standard: string; version: string } | null;
   /** The ids of the rules the Explorer shows. */
   existingIds: string[];
   /** The ids of the rules open in unsaved tabs: refused here, and sent to the server too. */
@@ -31,14 +36,26 @@ export function validRuleId(id: string, family: string): string | null {
  * family's grammar and the view — then the server's general template opens. A warning of the
  * server (the id is named elsewhere in the corpus) is shown before the rule is created.
  */
-export function NewRuleDialog({ family, existingIds, openIds, onCreate, onCancel }: Props) {
+export function NewRuleDialog({
+  family,
+  prefill,
+  existingIds,
+  openIds,
+  onCreate,
+  onCancel,
+}: Props) {
   // The body is mounted only while open (Mantine unmounts closed modal content), so its state
   // starts from the family prefix on every open without an effect.
   return (
-    <Modal opened={family !== null} onClose={onCancel} title={`New rule in ${family ?? ""}`}>
+    <Modal
+      opened={family !== null}
+      onClose={onCancel}
+      title={`New rule in ${family ?? ""}${prefill ? ` · ${prefill.standard} ${prefill.version}` : ""}`}
+    >
       {family !== null && (
         <NewRuleBody
           family={family}
+          prefill={prefill}
           existingIds={existingIds}
           openIds={openIds}
           onCreate={onCreate}
@@ -51,6 +68,7 @@ export function NewRuleDialog({ family, existingIds, openIds, onCreate, onCancel
 
 function NewRuleBody({
   family: fam,
+  prefill,
   existingIds,
   openIds,
   onCreate,
@@ -74,7 +92,7 @@ function NewRuleBody({
       return;
     }
     setBusy(true);
-    const r = await editor.ruleTemplate(typed, openIds);
+    const r = await editor.ruleTemplate(typed, openIds, prefill);
     setBusy(false);
     if (r.problem) {
       // a refused id opens nothing
@@ -109,6 +127,11 @@ function NewRuleBody({
       {error && !taken && !open && (
         <Text size="xs" c="dimmed">
           {error}
+        </Text>
+      )}
+      {prefill && (
+        <Text size="xs" c="dimmed">
+          The rule names the package {prefill.standard} {prefill.version} in its Standards.
         </Text>
       )}
       {fam === "COREJ" && (

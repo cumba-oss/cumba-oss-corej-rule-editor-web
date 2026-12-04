@@ -11,7 +11,10 @@ import type {
   ExplorerTreeT,
   FileContentT,
   DirectivesT,
+  ExportReportT,
   FunctionsT,
+  PackageRefT,
+  PackagesT,
   ParsedT,
   PushedT,
   RefKindT,
@@ -22,6 +25,7 @@ import type {
   SearchT,
   ServiceInfoT,
   SessionInfoT,
+  StandardsWrittenT,
   StatusT,
   StrippedT,
   UpdatedT,
@@ -165,8 +169,17 @@ export function writeFile(
  * A new rule's check and docs from the server's general template, for a typed id; the ids of the
  * unsaved tabs go along, so an id already open is refused (409 `RULE_EXISTS`) like a taken one.
  */
-export function ruleTemplate(id: string, openIds: string[]): Promise<ApiResult<RuleTemplateT>> {
-  return call(api.GET("/api/templates/rule", { params: { query: { id, openIds } } }));
+export function ruleTemplate(
+  id: string,
+  openIds: string[],
+  prefill?: { standard: string; version: string } | null,
+): Promise<ApiResult<RuleTemplateT>> {
+  // "new rule in this package": the template's first Standards entry names the package
+  // (PLAN-feature-rule-editor-packaging; a TIG leg package as Name TIG + its Substandard)
+  const query = prefill
+    ? { id, openIds, standard: prefill.standard, version: prefill.version }
+    : { id, openIds };
+  return call(api.GET("/api/templates/rule", { params: { query } }));
 }
 
 /** The text without the fields still empty, and how many it lost. */
@@ -280,4 +293,120 @@ export function run(
   return call(
     api.POST("/api/run", { body: { path, content, docs, scenarioPath, scenarioContent } }),
   );
+}
+
+// ---- packages (PLAN-feature-rule-editor-packaging) --------------------------------------
+
+/**
+ * The view's rule packages (each with its rule count, declared standards, released and
+ * uncommitted markers), the families a package can be created in, and the entries of
+ * `rules-src/package-standards.json` with the blob a standards write sends back.
+ */
+export function packages(): Promise<ApiResult<PackagesT>> {
+  return call(api.GET("/api/packages"));
+}
+
+/** One standard's entry of `rules-src/package-standards.json`, as the wizard sends it. */
+export interface StandardsWrite {
+  standard: string;
+  primary: string[];
+  companionByVersion: Record<string, string[]>;
+  /** Set by the New package wizard: the package must not exist yet (409 `PACKAGE_EXISTS`). */
+  create?: { family: string; version: string };
+}
+
+/**
+ * Writes one standard's entry of `rules-src/package-standards.json` (edit mode). `blob` is the
+ * file's blob from {@link packages} (`null` when the branch has none); a moved branch, head or
+ * blob is `409 STALE`. The answer lists the packages the entry declares standards for — the
+ * created package first.
+ */
+export function writeStandards(
+  entry: StandardsWrite,
+  blob: string | null,
+  expect: Expect,
+): Promise<ApiResult<StandardsWrittenT>> {
+  return call(
+    api.PUT("/api/packages/standards", {
+      body: { ...entry, blob: blob ?? undefined, ...expect },
+    }),
+  );
+}
+
+/** A successful export: the zip, the name the server gave it, and its summary header. */
+export interface Exported {
+  zip: Blob;
+  fileName: string;
+  /** The `X-Export-Report` header, or null when it is missing or unreadable. */
+  report: ExportReportT | null;
+}
+
+/** The file name of a `Content-Disposition` header, else `rules.zip`. */
+export function dispositionFileName(header: string | null): string {
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header ?? "");
+  if (!m) return "rules.zip";
+  try {
+    return decodeURIComponent(m[1].trim());
+  } catch {
+    return m[1].trim();
+  }
+}
+
+/** The `X-Export-Report` header parsed; a missing or malformed one is `null`, never a throw. */
+export function parseExportReport(header: string | null): ExportReportT | null {
+  if (!header) return null;
+  try {
+    const raw = JSON.parse(header) as Partial<ExportReportT> | null;
+    if (!raw || typeof raw !== "object") return null;
+    const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+    const count = (v: unknown, fallback: number) => (typeof v === "number" ? v : fallback);
+    const excluded = list(raw.excluded);
+    const parked = list(raw.parked);
+    const loadErrors = list(raw.loadErrors);
+    return {
+      packages: count(raw.packages, 0),
+      rules: count(raw.rules, 0),
+      excluded,
+      excludedCount: count(raw.excludedCount, excluded.length),
+      parked,
+      parkedCount: count(raw.parkedCount, parked.length),
+      loadErrors,
+      loadErrorCount: count(raw.loadErrorCount, loadErrors.length),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exports the selected packages as the release ships them (every mode, read-only included): the
+ * zip read as a blob, its file name from `Content-Disposition` and its summary from
+ * `X-Export-Report`. Every refusal is a problem through {@link call} — `400 PACKAGE_INVALID`
+ * with its `problems`, `503 RUN_BUSY`, `503 EXPORT_ABORTED` (`reason`), …
+ */
+export async function exportPackages(
+  selection: PackageRefT[],
+  includeDraft: boolean,
+): Promise<ApiResult<Exported>> {
+  let headers: Headers | null = null;
+  const result = await call(
+    api
+      .POST("/api/packages/export", {
+        body: { packages: selection, includeDraft },
+        parseAs: "blob",
+      })
+      .then((r) => {
+        headers = r.response.headers;
+        return r;
+      }),
+  );
+  if (result.problem) return result;
+  const h = headers as Headers | null;
+  return {
+    data: {
+      zip: result.data as Blob,
+      fileName: dispositionFileName(h?.get("Content-Disposition") ?? null),
+      report: parseExportReport(h?.get("X-Export-Report") ?? null),
+    },
+  };
 }

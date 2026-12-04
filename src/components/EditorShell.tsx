@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { AppShell, Box, Button, Group, Text } from "@mantine/core";
+import { AppShell, Box, Button, Group, Tabs, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { sessionEviction, type ProblemError } from "../api/client";
 import * as editor from "../api/editor";
@@ -7,6 +7,7 @@ import type {
   ChangedFileT,
   DiagnosticT,
   ExplorerTreeT,
+  PackageRefT,
   RefKindT,
   RuleTemplateT,
   ServiceInfoT,
@@ -20,6 +21,7 @@ import {
   scenarioColumns,
 } from "../engine/cdt";
 import { markersOf, rangeOf } from "../engine/diagnostics";
+import { addStandardsEntry } from "../engine/standardsEntry";
 import {
   docsPathFor,
   rulePathOf,
@@ -46,6 +48,7 @@ import {
   titleOf,
 } from "../state/tabs";
 import { useBeforeUnload } from "../util/useBeforeUnload";
+import { AddRulesDialog } from "./AddRulesDialog";
 import { BottomPanel } from "./BottomPanel";
 import { BranchDialog } from "./BranchDialog";
 import { CodeEditor } from "./CodeEditor";
@@ -70,6 +73,7 @@ import { EditorTabs } from "./EditorTabs";
 import { Explorer } from "./Explorer";
 import { Header } from "./Header";
 import { NewRuleDialog } from "./NewRuleDialog";
+import { PackagesPanel } from "./PackagesPanel";
 import { SearchDialog } from "./SearchDialog";
 import { WorkspaceNoticeBanner } from "./WorkspaceNotice";
 
@@ -160,6 +164,15 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const [evictedTo, setEvictedTo] = useState<string | null>(null);
   const [closingDirty, setClosingDirty] = useState<string | null>(null);
   const [newRuleFamily, setNewRuleFamily] = useState<string | null>(null);
+  /** "New rule in this package": the package the template's Standards entry names, else null. */
+  const [newRulePrefill, setNewRulePrefill] = useState<{
+    standard: string;
+    version: string;
+  } | null>(null);
+  /** The navigator's view: the Explorer's rules, or the packages (PLAN-feature-rule-editor-packaging). */
+  const [navTab, setNavTab] = useState<"rules" | "packages">("rules");
+  /** The package whose "add existing rules" dialog is open. */
+  const [addRulesFor, setAddRulesFor] = useState<PackageRefT | null>(null);
   const [showAuthorities, setShowAuthorities] = useState(false);
   const [newScenario, setNewScenario] = useState<NewScenarioRequest | null>(null);
   /** The run the "take actual as expected" dialog is about: its scenario, branch and report. */
@@ -421,6 +434,15 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     }
     setSelectedScenarios((s) => ({ ...s, [id]: scenarioPath }));
     setNewRuleFamily(null);
+    setNewRulePrefill(null);
+  }
+
+  /** The New rule dialog for a family, or — from the Packages panel — for one package of it. */
+  function startNewRule(family: string, pkg: PackageRefT | null = null) {
+    setNewRulePrefill(
+      pkg?.standard && pkg.version ? { standard: pkg.standard, version: pkg.version } : null,
+    );
+    setNewRuleFamily(family);
   }
 
   /** Open a new, unsaved scenario tab in the rule's suite directory and make it the run target. */
@@ -448,6 +470,89 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     const range = rangeOf(current.content, reveal.d);
     return range ? { from: range[0], to: range[1], seq: reveal.seq } : undefined;
   }, [reveal, current]);
+
+  // ---- packages (PLAN-feature-rule-editor-packaging) -----------------------------------------
+
+  /**
+   * A packages request found the session gone: `FORGE_REFUSED` logs out, any other 401 opens the
+   * re-authentication dialog with the reason the session ended (`SESSION_EVICTED` names the limit,
+   * Q42) and retries after the login — the same path as a save's.
+   */
+  const packagesAuthLost = useCallback(
+    (problem: ProblemError, retry: () => void): boolean => {
+      if (accessLost(problem)) return true;
+      if (problem.status !== 401) return false;
+      setReauthReason(sessionEviction() ?? problem);
+      setReauthRetry(() => retry);
+      return true;
+    },
+    [accessLost, setReauthReason, setReauthRetry],
+  );
+
+  /**
+   * "Add existing rules" to a package: each chosen rule opens — or, already open, keeps its
+   * buffer — with the package's `Standards` entry added as an unsaved edit the author reviews and
+   * saves. A rule that names the package already is left alone; one whose `Standards` has no list
+   * to add to opens unchanged, to add the entry by hand.
+   */
+  async function addRulesToPackage(pkg: PackageRefT, paths: string[]): Promise<void> {
+    setAddRulesFor(null);
+    const standard = pkg.standard ?? "";
+    const version = pkg.version ?? "";
+    const added: string[] = [];
+    const present: string[] = [];
+    const byHand: string[] = [];
+    const failed: string[] = [];
+    for (const [i, path] of paths.entries()) {
+      const id = ruleIdOf(path) ?? path;
+      const open = tabsRef.current.tabs.find((t) => t.path === path);
+      let content: string;
+      let fresh: { savedContent: string; blob: string | null } | null = null;
+      if (open) {
+        content = open.content;
+      } else {
+        const r = await editor.readFile(path);
+        if (r.problem) {
+          if (packagesAuthLost(r.problem, () => void addRulesToPackage(pkg, paths.slice(i)))) {
+            return;
+          }
+          failed.push(`${id} (${r.problem.detail})`);
+          continue;
+        }
+        content = r.data.content ?? "";
+        fresh = { savedContent: content, blob: r.data.blob ?? null };
+      }
+      const outcome = addStandardsEntry(content, standard, version);
+      if (outcome.kind === "present") {
+        present.push(id);
+        continue;
+      }
+      const text = outcome.kind === "added" ? outcome.text : content;
+      if (outcome.kind === "added") added.push(id);
+      else byHand.push(`${id} (${outcome.reason})`);
+      if (fresh) {
+        dispatch({
+          type: "open",
+          tab: { path, kind: kindOf(path), title: titleOf(path), content: text, ...fresh },
+        });
+      } else {
+        dispatch({ type: "edit", path, content: text });
+        dispatch({ type: "activate", path });
+      }
+    }
+    const lines = [
+      added.length > 0 ? `Added to ${added.join(", ")}: unsaved — review and save each.` : null,
+      present.length > 0 ? `Already in the package: ${present.join(", ")}.` : null,
+      byHand.length > 0 ? `Opened without the entry, add it by hand: ${byHand.join(", ")}.` : null,
+      failed.length > 0 ? `Not opened: ${failed.join(", ")}.` : null,
+    ].filter(Boolean);
+    notifications.show({
+      color: byHand.length > 0 || failed.length > 0 ? "orange" : "blue",
+      title: `${standard} ${version} (${pkg.family ?? ""})`,
+      message: lines.join(" "),
+      autoClose: byHand.length > 0 || failed.length > 0 ? false : undefined,
+    });
+  }
 
   // ---- run (§5.7) ---------------------------------------------------------------------------
 
@@ -1244,14 +1349,37 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         />
       </AppShell.Header>
       <AppShell.Navbar>
-        <Explorer
-          tree={tree}
-          onOpen={(p) => void openPath(p)}
-          onSearch={() => setSearchOpen(true)}
-          onNewRule={
-            readOnly || status?.refKind === "TAG" ? undefined : (family) => setNewRuleFamily(family)
-          }
-        />
+        <Tabs
+          value={navTab}
+          onChange={(v) => setNavTab(v === "packages" ? "packages" : "rules")}
+          keepMounted={false}
+          style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}
+        >
+          <Tabs.List grow aria-label="navigator">
+            <Tabs.Tab value="rules">Rules</Tabs.Tab>
+            <Tabs.Tab value="packages">Packages</Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel value="rules" keepMounted style={{ flex: 1, minHeight: 0 }}>
+            <Explorer
+              tree={tree}
+              onOpen={(p) => void openPath(p)}
+              onSearch={() => setSearchOpen(true)}
+              onNewRule={
+                readOnly || status?.refKind === "TAG" ? undefined : (family) => startNewRule(family)
+              }
+            />
+          </Tabs.Panel>
+          <Tabs.Panel value="packages" style={{ flex: 1, minHeight: 0 }}>
+            <PackagesPanel
+              reloadKey={tree}
+              canWrite={!readOnly && status?.refKind !== "TAG"}
+              onNewRule={(pkg) => startNewRule(pkg.family ?? "", pkg)}
+              onAddRules={setAddRulesFor}
+              onWritten={() => void refreshStatus()}
+              onAuthLost={packagesAuthLost}
+            />
+          </Tabs.Panel>
+        </Tabs>
       </AppShell.Navbar>
       <AppShell.Main h="100vh" style={{ display: "flex", flexDirection: "column" }}>
         <WorkspaceNoticeBanner notice={session.notice} onDismiss={() => void dismissNotice()} />
@@ -1395,12 +1523,24 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       />
       <NewRuleDialog
         family={newRuleFamily}
+        prefill={newRulePrefill}
         existingIds={tree?.families?.flatMap((f) => (f.rules ?? []).map((r) => r.id ?? "")) ?? []}
         openIds={tabs.tabs
           .filter((t) => t.kind === "rule" && t.blob === null)
           .map((t) => ruleIdOf(t.path) ?? "")}
         onCreate={openNewRule}
-        onCancel={() => setNewRuleFamily(null)}
+        onCancel={() => {
+          setNewRuleFamily(null);
+          setNewRulePrefill(null);
+        }}
+      />
+      <AddRulesDialog
+        pkg={addRulesFor}
+        rules={tree?.families?.find((f) => f.name === addRulesFor?.family)?.rules ?? []}
+        onAdd={(paths) => {
+          if (addRulesFor) void addRulesToPackage(addRulesFor, paths);
+        }}
+        onCancel={() => setAddRulesFor(null)}
       />
       <SaveCheckDialog question={saveQuestion} onChoose={answer} />
       <PushNowDialog

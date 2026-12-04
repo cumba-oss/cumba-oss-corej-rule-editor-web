@@ -82,3 +82,33 @@ export type RunReportT = Schemas["RunReport"];
 export type FindingT = Schemas["Finding"];
 export type ResultT = Schemas["Result"];
 export type ExpectationsT = Schemas["Expectations"];
+
+// ---- packages (PLAN-feature-rule-editor-packaging) ----------------------------------------
+
+export type PackagesT = Schemas["Packages"];
+export type PackageInfoT = Schemas["PackageInfo"];
+export type PackageRefT = Schemas["PackageRef"];
+export type DeclaredStandardT = Schemas["DeclaredStandard"];
+/** One standard's entry of `rules-src/package-standards.json`, as the wizard edits it. */
+export type StandardsEntryT = Schemas["StandardsEntry"];
+export type StandardsWrittenT = Schemas["StandardsWritten"];
+
+/**
+ * The `X-Export-Report` header of a successful export (rest `Dtos.ExportSummary`, referenced by
+ * the header's schema): the zip's packages and rules, the selected packages the release shape
+ * left out, the parked rules and the rules with a load error of their own (lists capped at 50 by
+ * the server, the counts exact). Every field is required here: {@link parseExportReport} fills a
+ * missing one.
+ */
+export type ExportReportT = Required<Schemas["ExportSummary"]>;
+
+type ProblemS = Schemas["Problem"];
+/**
+ * One problem of a `400 PACKAGE_INVALID` (rest `ExportReport.Problem`, schema `Problem` of
+ * `ExportRefusal`), read defensively by `packageProblemsOf`: a code and a message always, the
+ * rule and the file when the problem names them.
+ */
+export type PackageProblemT = Required<Pick<ProblemS, "code" | "message">> & {
+  ruleId: NonNullable<ProblemS["ruleId"]> | null;
+  file: NonNullable<ProblemS["file"]> | null;
+};

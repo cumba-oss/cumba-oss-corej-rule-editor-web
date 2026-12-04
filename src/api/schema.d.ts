@@ -329,6 +329,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The view's rule packages: rule counts, declared standards, uncommitted marker; the families and the package-standards.json entries the wizard edits */
+        get: operations["packages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/packages/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export packages as the release ships them (a zip of the packages, packages.json and LICENSE), validated as the corpus build validates; 400 PACKAGE_INVALID lists the problems */
+        post: operations["export"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/packages/standards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set one standard's entry of rules-src/package-standards.json (primary, companionByVersion) in the file's own format; with create, the New package wizard's step (409 PACKAGE_EXISTS) */
+        put: operations["writeStandards"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/push": {
         parameters: {
             query?: never;
@@ -681,6 +732,10 @@ export interface components {
             head?: string;
             name?: string;
         };
+        CreatePackage: {
+            family?: string;
+            version?: string;
+        };
         CsrfInfo: {
             /** @description the header a mutating request sends the token in */
             headerName?: string;
@@ -696,6 +751,12 @@ export interface components {
             label?: string;
             name?: string;
             rows?: string[][];
+        };
+        DeclaredStandard: {
+            /** @description the library product, e.g. sdtmig/3-4 */
+            id?: string;
+            /** @description primary or companion */
+            role?: string;
         };
         DeleteBranch: {
             name?: string;
@@ -813,6 +874,48 @@ export interface components {
              */
             languageLevel?: number;
         };
+        /** @description An export refused: RFC 9457 problem detail with the editor's code */
+        ExportRefusal: {
+            /** @description PACKAGE_INVALID or BAD_REQUEST */
+            code?: string;
+            detail?: string;
+            /** @description PACKAGE_INVALID: the selected packages the release shape leaves out */
+            excluded?: string[];
+            instance?: string;
+            /** @description PACKAGE_INVALID: the rules the engine loads with a load error of their own */
+            loadErrors?: components["schemas"]["Problem"][];
+            /** @description PACKAGE_INVALID: parked rule id -> the selected package files naming it */
+            parked?: {
+                [key: string]: string[];
+            };
+            /** @description PACKAGE_INVALID: every problem the corpus build would fail on */
+            problems?: components["schemas"]["Problem"][];
+            /** Format: int32 */
+            status?: number;
+            title?: string;
+            type?: string;
+        };
+        ExportSummary: {
+            /** @description selected packages the release shape leaves out (DRAFT), by file name; at most 50 */
+            excluded?: string[];
+            /**
+             * Format: int32
+             * @description how many selected packages the release shape leaves out
+             */
+            excludedCount?: number;
+            /** Format: int32 */
+            loadErrorCount?: number;
+            /** @description rules the engine loads with a load error of their own: shipped, reported when run; at most 50 */
+            loadErrors?: string[];
+            /** Format: int32 */
+            packages?: number;
+            /** @description parked rules (Executability: Not Executable) naming a selected package: in none; at most 50 */
+            parked?: string[];
+            /** Format: int32 */
+            parkedCount?: number;
+            /** Format: int32 */
+            rules?: number;
+        };
         Family: {
             name?: string;
             rules?: components["schemas"]["Rule"][];
@@ -905,10 +1008,63 @@ export interface components {
             effective?: string[];
             excluded?: string[];
         };
+        PackageExport: {
+            /** @description true: every selected package, DRAFT included; false: the release shape */
+            includeDraft?: boolean;
+            packages?: components["schemas"]["PackageRef"][];
+        };
+        PackageInfo: {
+            family?: string;
+            /** @description the package file, rules-<family>-<standard>-<version>.json */
+            file?: string;
+            /** @description whether the family ships in a release (false: DRAFT) */
+            released?: boolean;
+            /**
+             * Format: int32
+             * @description the rules of the family that name the package (parked rules not counted)
+             */
+            ruleCount?: number;
+            standard?: string;
+            /** @description the library standards the package declares */
+            standards?: components["schemas"]["DeclaredStandard"][];
+            /** @description whether its rules or declaration differ from HEAD (uncommitted changes) */
+            uncommitted?: boolean;
+            version?: string;
+        };
+        PackageRef: {
+            /** @description the rule family (CDISC, COREJ, DRAFT, FDA, PMDA) */
+            family?: string;
+            /** @description the standard name (SDTMIG, ADaMIG, TIG-SDTM, …) */
+            standard?: string;
+            /** @description the standard version (3.4) */
+            version?: string;
+        };
+        Packages: {
+            branch?: string;
+            /** @description the families a package can be created in: the existing family directories the release rosters know */
+            families?: string[];
+            head?: string;
+            /** @description every package the view's rules name, by file name */
+            packages?: components["schemas"]["PackageInfo"][];
+            /** @description the entries of rules-src/package-standards.json by standard name, in file order */
+            standards?: {
+                [key: string]: components["schemas"]["StandardsEntry"];
+            };
+            /** @description the git blob id of rules-src/package-standards.json; send it back on the standards write; null when the branch has none */
+            standardsBlob?: string;
+            /** @description why rules-src/package-standards.json cannot be read, else null */
+            standardsProblem?: string;
+        };
         Parsed: {
             datasets?: components["schemas"]["Dataset"][];
             directives?: components["schemas"]["Directive"][];
             error?: string;
+        };
+        Problem: {
+            code?: string;
+            file?: string;
+            message?: string;
+            ruleId?: string;
         };
         PushOutcome: {
             branch?: string;
@@ -1102,6 +1258,26 @@ export interface components {
             line?: number;
             text?: string;
         };
+        StandardsEntry: {
+            /** @description dash-form package version -> companion library products */
+            companionByVersion?: {
+                [key: string]: string[];
+            };
+            /** @description the entry's _note, kept by every edit */
+            note?: string;
+            /** @description the primary library products; {version} expands to the package version in dash form */
+            primary?: string[];
+        };
+        StandardsWritten: {
+            /** @description the view's packages the entry declares standards for, with their new declaration; the created package first, with no rule yet */
+            affected?: components["schemas"]["PackageInfo"][];
+            blob?: string;
+            branch?: string;
+            /** @description false when the entry was already as sent: the file is untouched */
+            changed?: boolean;
+            head?: string;
+            path?: string;
+        };
         Status: {
             /** @description the branch, or the tag, the session looks at */
             branch?: string;
@@ -1115,7 +1291,7 @@ export interface components {
              * @enum {string}
              */
             refKind?: "BRANCH" | "TAG";
-            /** @description saved, uncommitted changes under the editable trees */
+            /** @description saved, uncommitted changes under the editable trees and of the tracked files (rules-src/package-standards.json) */
             uncommitted?: components["schemas"]["ChangedFile"][];
             unpushed?: components["schemas"]["UnpushedInfo"];
             /** @description the answer comes from the session's own workspace; false: the session reads the shared store (every read-only session, a tag in view, an editor before the first write, which makes the workspace) */
@@ -1216,6 +1392,20 @@ export interface components {
             content?: string;
             head?: string;
             path?: string;
+        };
+        WriteStandards: {
+            /** @description the blob read from GET /api/packages; null when the branch has no file */
+            blob?: string;
+            branch?: string;
+            companionByVersion?: {
+                [key: string]: string[];
+            };
+            /** @description set by the New package wizard: the package must not exist yet (409 PACKAGE_EXISTS) */
+            create?: components["schemas"]["CreatePackage"];
+            head?: string;
+            primary?: string[];
+            /** @description the standard's name, as the file keys it */
+            standard?: string;
         };
         Written: {
             blob?: string;
@@ -1709,6 +1899,85 @@ export interface operations {
             };
         };
     };
+    packages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["Packages"];
+                };
+            };
+        };
+    };
+    export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PackageExport"];
+            };
+        };
+        responses: {
+            /** @description the zip; its summary in the X-Export-Report header */
+            200: {
+                headers: {
+                    /** @description the export's summary as compact JSON (ASCII, non-ASCII escaped) in the shape of ExportSummary */
+                    "X-Export-Report"?: components["schemas"]["ExportSummary"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description PACKAGE_INVALID: the problems the corpus build would fail on, with the worker's report; BAD_REQUEST: a malformed selection (code and detail only) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ExportRefusal"];
+                };
+            };
+        };
+    };
+    writeStandards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WriteStandards"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["StandardsWritten"];
+                };
+            };
+        };
+    };
     push: {
         parameters: {
             query?: never;
@@ -1956,6 +2225,8 @@ export interface operations {
             query: {
                 id: string;
                 openIds?: string[];
+                standard?: string;
+                version?: string;
             };
             header?: never;
             path?: never;

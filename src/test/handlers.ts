@@ -5,8 +5,12 @@ import type {
   ChangedFileT,
   CommitInfoT,
   ExplorerTreeT,
+  ExportReportT,
+  PackageInfoT,
+  PackageRefT,
   RefKindT,
   SessionInfoT,
+  StandardsEntryT,
   TagInfoT,
   WorkspaceNoticeT,
 } from "../api/types";
@@ -83,8 +87,8 @@ export class FakeWorkspace {
   searches: Record<string, string>[] = [];
   /** How often the Explorer tree was read. */
   explorerReads = 0;
-  /** Every new-rule template request: the id and the open ids it carried. */
-  templateRequests: { id: string; openIds: string[] }[] = [];
+  /** Every new-rule template request: the id, the open ids and the package prefill it carried. */
+  templateRequests: { id: string; openIds: string[]; standard?: string; version?: string }[] = [];
   /** The warnings the next template answers carry. */
   templateWarnings: string[] = [];
   /** Problem to answer the next template request with, then cleared. */
@@ -93,6 +97,28 @@ export class FakeWorkspace {
   strips: string[] = [];
   /** When set, the strip waits for this promise before answering (to type during its round trip). */
   holdStrip: Promise<void> | null = null;
+  // ---- packages (PLAN-feature-rule-editor-packaging) ----
+  /** The families a package can be created in (`Packages.families`). */
+  packageFamilies: string[] = [];
+  /** The view's packages, as `GET /api/packages` lists them. */
+  packages: PackageInfoT[] = [];
+  /** The entries of `rules-src/package-standards.json`, by standard name in file order. */
+  standards: Record<string, StandardsEntryT> = {};
+  standardsBlob: string | null = null;
+  standardsProblem: string | null = null;
+  /** How often the packages were listed. */
+  packageReads = 0;
+  /** Problem to answer the next packages request (list, standards write or export) with. */
+  nextPackagesProblem: {
+    status: number;
+    code: string;
+    detail?: string;
+    extra?: Record<string, unknown>;
+  } | null = null;
+  /** Every export request's body. */
+  exports: { packages: PackageRefT[]; includeDraft: boolean }[] = [];
+  /** The export's report header, when a test wants another than the computed one. */
+  exportReport: ExportReportT | null = null;
   /** The engine half (phase 3): analysis, catalogues, scenarios, grid, runs. */
   engine: FakeEngine = new FakeEngine(this);
 
@@ -109,6 +135,56 @@ export class FakeWorkspace {
     this.nextTemplateProblem = null;
     this.strips = [];
     this.holdStrip = null;
+    this.packageFamilies = ["CDISC", "DRAFT", "FDA"];
+    this.packages = [
+      {
+        family: "CDISC",
+        standard: "SDTMIG",
+        version: "3.4",
+        file: "rules-cdisc-sdtmig-3-4.json",
+        ruleCount: 12,
+        standards: [{ id: "sdtmig/3-4", role: "primary" }],
+        released: true,
+        uncommitted: false,
+      },
+      {
+        family: "DRAFT",
+        standard: "SDTMIG",
+        version: "3.4",
+        file: "rules-draft-sdtmig-3-4.json",
+        ruleCount: 2,
+        standards: [{ id: "sdtmig/3-4", role: "primary" }],
+        released: false,
+        uncommitted: true,
+      },
+      {
+        family: "FDA",
+        standard: "ADaMIG",
+        version: "1.3",
+        file: "rules-fda-adamig-1-3.json",
+        ruleCount: 1,
+        standards: [
+          { id: "adam/adamig-1-3", role: "primary" },
+          { id: "sdtmig/3-4", role: "companion" },
+        ],
+        released: true,
+        uncommitted: false,
+      },
+    ];
+    this.standards = {
+      SDTMIG: { primary: ["sdtmig/{version}"], companionByVersion: {} },
+      ADaMIG: {
+        primary: ["adam/adamig-{version}"],
+        companionByVersion: { "1-3": ["sdtmig/3-4"] },
+        note: "the companion table",
+      },
+    };
+    this.standardsBlob = "ps1";
+    this.standardsProblem = null;
+    this.packageReads = 0;
+    this.nextPackagesProblem = null;
+    this.exports = [];
+    this.exportReport = null;
     this.csrfToken = "csrf-1";
     this.sessionOpen = true;
     this.mode = "EDIT";
@@ -546,7 +622,11 @@ export class FakeWorkspace {
         const q = new URL(request.url).searchParams;
         const id = q.get("id") ?? "";
         const openIds = q.getAll("openIds");
-        this.templateRequests.push({ id, openIds });
+        const standard = q.get("standard") ?? undefined;
+        const version = q.get("version") ?? undefined;
+        this.templateRequests.push({ id, openIds, standard, version });
+        if ((standard === undefined) !== (version === undefined))
+          return this.problem(400, "BAD_REQUEST", "standard and version come together");
         if (this.nextTemplateProblem) {
           const p = this.nextTemplateProblem;
           this.nextTemplateProblem = null;
@@ -556,10 +636,14 @@ export class FakeWorkspace {
         const checkPath = `rules-src/checks/${family}/${id}.yaml`;
         if (this.files.has(checkPath) || openIds.includes(id))
           return this.problem(409, "RULE_EXISTS", `A rule ${id} exists: ${checkPath}.`);
+        const standards =
+          standard && version
+            ? `Standards:\n- Organization:\n  Standards:\n  - Name: "${standard}"\n    Version: "${version}"\n`
+            : "";
         return HttpResponse.json({
           family,
           checkPath,
-          checkText: `Core:\n  Id: "${id}"\n  Status:\nDescription:\n`,
+          checkText: `Core:\n  Id: "${id}"\n  Status:\nDescription:\n${standards}`,
           docsPath: `rules-src/docs/${family}/${id}.yaml`,
           docsText: `Core: "${id}"\nCitations:\n`,
           scenarioDir: `src/test/resources/net/cumba/corej/core/ruletestsuites/${family.toLowerCase()}/${id}`,
@@ -676,7 +760,170 @@ export class FakeWorkspace {
           truncated: false,
         });
       }),
+      ...this.packageHandlers(record, csrfOk),
       ...this.engine.handlers(),
+    ];
+  }
+
+  /** The next packages problem, once; null when none is set. */
+  private takePackagesProblem(): Response | null {
+    const p = this.nextPackagesProblem;
+    if (!p) return null;
+    this.nextPackagesProblem = null;
+    return this.problem(p.status, p.code, p.detail ?? p.code, p.extra);
+  }
+
+  /** The three packages endpoints, shaped to the snapshot (rest `PackageController`). */
+  private packageHandlers(
+    record: (request: Request) => Promise<Record<string, string | undefined> | null>,
+    csrfOk: (request: Request) => boolean,
+  ): HttpHandler[] {
+    return [
+      http.get("/api/packages", () => {
+        if (!this.sessionOpen) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        this.packageReads += 1;
+        const p = this.takePackagesProblem();
+        if (p) return p;
+        return HttpResponse.json({
+          branch: this.branch,
+          head: this.head,
+          families: this.packageFamilies,
+          packages: this.packages,
+          standardsBlob: this.standardsBlob ?? undefined,
+          standards: this.standards,
+          standardsProblem: this.standardsProblem ?? undefined,
+        });
+      }),
+      http.put("/api/packages/standards", async ({ request }) => {
+        const body = (await record(request)) as unknown as {
+          branch?: string;
+          head?: string;
+          blob?: string;
+          standard?: string;
+          primary?: string[];
+          companionByVersion?: Record<string, string[]>;
+          create?: { family?: string; version?: string };
+        };
+        if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
+        if (!this.sessionOpen) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (this.mode === "READ_ONLY") return this.problem(403, "READ_ONLY", "read-only session");
+        const p = this.takePackagesProblem();
+        if (p) return p;
+        if (!body.standard || !body.primary)
+          return this.problem(
+            400,
+            "BAD_REQUEST",
+            "branch, head, standard and primary are required",
+          );
+        const s = this.stale(body);
+        if (s) return s;
+        if ((body.blob ?? null) !== this.standardsBlob) {
+          return this.problem(409, "STALE", "the file changed", {
+            branch: this.branch,
+            head: this.head,
+          });
+        }
+        const standard = body.standard;
+        const create = body.create;
+        let created: PackageInfoT | null = null;
+        if (create) {
+          if (!this.packageFamilies.includes(create.family ?? "")) {
+            return this.problem(400, "PACKAGE_INVALID", `no family ${create.family}`, {
+              problems: [
+                { code: "UNKNOWN_FAMILY", message: `the families are ${this.packageFamilies}` },
+              ],
+            });
+          }
+          const enc = (t: string) => t.toLowerCase().replace(/[. ]/g, "-");
+          const file = `rules-${enc(create.family!)}-${enc(standard)}-${enc(create.version!)}.json`;
+          if (this.packages.some((x) => x.file === file)) {
+            return this.problem(409, "PACKAGE_EXISTS", `The package ${file} exists.`, { file });
+          }
+          created = {
+            family: create.family,
+            standard,
+            version: create.version,
+            file,
+            ruleCount: 0,
+            standards: [],
+            released: create.family !== "DRAFT",
+            uncommitted: true,
+          };
+        }
+        const entry: StandardsEntryT = {
+          primary: body.primary,
+          companionByVersion: body.companionByVersion ?? {},
+          note: this.standards[standard]?.note,
+        };
+        const changed = JSON.stringify(this.standards[standard]) !== JSON.stringify(entry);
+        if (changed) {
+          this.standards = { ...this.standards, [standard]: entry };
+          this.standardsBlob = `ps${++this.blobSeq}`;
+          const path = "rules-src/package-standards.json";
+          if (!this.uncommitted.some((c) => c.path === path))
+            this.uncommitted.push({ path, kind: "MODIFIED" });
+        }
+        const declared = (version: string) => {
+          const dashed = version.toLowerCase().replace(/[. ]/g, "-");
+          return [
+            ...entry.primary!.map((t) => ({ id: t.replace("{version}", dashed), role: "primary" })),
+            ...(entry.companionByVersion?.[dashed] ?? []).map((t) => ({
+              id: t,
+              role: "companion",
+            })),
+          ];
+        };
+        const affected = [
+          ...(created ? [created] : []),
+          ...this.packages.filter((x) => x.standard === standard),
+        ].map((x) => ({ ...x, standards: declared(x.version ?? "") }));
+        return HttpResponse.json({
+          path: "rules-src/package-standards.json",
+          blob: this.standardsBlob ?? "",
+          branch: this.branch,
+          head: this.head,
+          changed,
+          affected,
+        });
+      }),
+      http.post("/api/packages/export", async ({ request }) => {
+        const body = (await record(request)) as unknown as {
+          packages?: PackageRefT[];
+          includeDraft?: boolean;
+        };
+        if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
+        if (!this.sessionOpen) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        this.exports.push({ packages: body.packages ?? [], includeDraft: !!body.includeDraft });
+        const p = this.takePackagesProblem();
+        if (p) return p;
+        if (!body.packages) return this.problem(400, "BAD_REQUEST", "packages is required");
+        const chosen = this.packages.filter((x) =>
+          body.packages!.some(
+            (r) => r.family === x.family && r.standard === x.standard && r.version === x.version,
+          ),
+        );
+        const kept = chosen.filter((x) => body.includeDraft || x.released);
+        const excluded = chosen.filter((x) => !kept.includes(x)).map((x) => x.file ?? "");
+        const report: ExportReportT = this.exportReport ?? {
+          packages: kept.length,
+          rules: kept.reduce((n, x) => n + (x.ruleCount ?? 0), 0),
+          excluded,
+          excludedCount: excluded.length,
+          parked: [],
+          parkedCount: 0,
+          loadErrors: [],
+          loadErrorCount: 0,
+        };
+        // a zip's local-file-header magic: the SPA never opens it, it only hands it on
+        return new HttpResponse(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+          status: 200,
+          headers: {
+            "content-type": "application/zip",
+            "content-disposition": `attachment; filename="rules-${this.branch.replace(/[^A-Za-z0-9._-]/g, "-")}-${this.head.slice(0, 7)}.zip"`,
+            "x-export-report": JSON.stringify(report),
+          },
+        });
+      }),
     ];
   }
 

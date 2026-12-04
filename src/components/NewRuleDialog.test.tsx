@@ -92,6 +92,29 @@ describe("NewRuleDialog", () => {
     expect(onCreate).not.toHaveBeenCalled();
   });
 
+  it("new rule in a package: the title names it and the template is asked with the prefill", async () => {
+    const user = userEvent.setup();
+    const onCreate = vi.fn();
+    renderWithProviders(
+      <NewRuleDialog
+        family="CDISC"
+        prefill={{ standard: "TIG-SDTM", version: "1.0" }}
+        existingIds={[]}
+        openIds={[]}
+        onCreate={onCreate}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("New rule in CDISC · TIG-SDTM 1.0")).toBeInTheDocument();
+    expect(screen.getByText(/names the package TIG-SDTM 1.0 in its Standards/)).toBeVisible();
+    await user.type(screen.getByLabelText("Rule id"), "CG9001");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(fake.templateRequests).toEqual([
+      { id: "CDISC-CG9001", openIds: [], standard: "TIG-SDTM", version: "1.0" },
+    ]);
+  });
+
   it("is closed for a null family", () => {
     dialog(null);
     expect(screen.queryByLabelText("Rule id")).not.toBeInTheDocument();
