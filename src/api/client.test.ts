@@ -4,7 +4,16 @@ import { resolve } from "node:path";
 import { http, HttpResponse } from "msw";
 import { server } from "../test/server";
 import { fake } from "../test/handlers";
-import { api, call, resetCsrf, toProblem } from "./client";
+import {
+  anonymousView,
+  api,
+  call,
+  onUnauthorized,
+  resetCsrf,
+  setAnonymousView,
+  toProblem,
+  type ProblemError,
+} from "./client";
 import * as editor from "./editor";
 
 describe("toProblem", () => {
@@ -99,6 +108,134 @@ describe("CSRF middleware", () => {
     const r = await editor.commit("m", { branch: "feature/x", head: "aaaa111" });
     expect(r.problem?.code).toBe("CSRF");
     expect(r.problem?.status).toBe(403);
+  });
+});
+
+/** A CSRF endpoint that hands out the given tokens in turn (the last one from then on). */
+function csrfTokens(...tokens: string[]) {
+  let i = 0;
+  server.use(
+    http.get("/api/session/csrf", () =>
+      HttpResponse.json({
+        headerName: "X-CSRF-TOKEN",
+        parameterName: "_csrf",
+        token: tokens[Math.min(i++, tokens.length - 1)],
+      }),
+    ),
+  );
+}
+
+const SDTMIG = [{ family: "CDISC", standard: "SDTMIG", version: "3.4" }];
+
+describe("the CSRF retry (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-C1)", () => {
+  it("in the anonymous view a 403 CSRF is retried once with a fresh token, and then succeeds", async () => {
+    fake.sessionOpen = false;
+    fake.anonymousRead = true;
+    setAnonymousView(true);
+    expect(anonymousView()).toBe(true);
+    expect((await editor.exportPackages(SDTMIG, false)).problem).toBeUndefined(); // caches csrf-1
+    // the pre-login session behind the token idled out: the server has another token now
+    fake.csrfToken = "csrf-after-idle";
+    const again = await editor.exportPackages(SDTMIG, false);
+    expect(again.problem).toBeUndefined();
+    expect(again.data?.zip).toBeInstanceOf(Blob);
+    const exports = fake.mutations.filter((m) => m.path === "/api/packages/export");
+    expect(exports.map((m) => m.csrf)).toEqual(["csrf-1", "csrf-1", "csrf-after-idle"]);
+    // the retried request is the same request: its body survived the first send
+    expect(exports[2].body).toEqual(exports[1].body);
+    expect(fake.exports).toHaveLength(2);
+  });
+
+  it("never retries twice: the second 403 CSRF stands", async () => {
+    fake.sessionOpen = false;
+    fake.anonymousRead = true;
+    setAnonymousView(true);
+    fake.csrfToken = "the-server-token";
+    csrfTokens("stale-1", "stale-2", "stale-3");
+    const r = await editor.exportPackages(SDTMIG, false);
+    expect(r.problem).toMatchObject({ status: 403, code: "CSRF" });
+    const exports = fake.mutations.filter((m) => m.path === "/api/packages/export");
+    expect(exports.map((m) => m.csrf)).toEqual(["stale-1", "stale-2"]);
+  });
+
+  it("never retries a 403 FORBIDDEN, nor a request outside a mutation", async () => {
+    setAnonymousView(true);
+    let posts = 0;
+    server.use(
+      http.post("/api/packages/export", () => {
+        posts += 1;
+        return HttpResponse.json(
+          { status: 403, code: "FORBIDDEN", detail: "no" },
+          { status: 403, headers: { "content-type": "application/problem+json" } },
+        );
+      }),
+    );
+    const r = await editor.exportPackages(SDTMIG, false);
+    expect(r.problem).toMatchObject({ status: 403, code: "FORBIDDEN" });
+    expect(posts).toBe(1);
+  });
+
+  it("retries the login in a session view too: its token died with the ended session", async () => {
+    expect(anonymousView()).toBe(false);
+    fake.csrfToken = "csrf-live";
+    csrfTokens("csrf-dead", "csrf-live");
+    const r = await editor.login("alice", "tok");
+    expect(r.problem).toBeUndefined();
+    expect(r.data?.login).toBe("alice");
+    const logins = fake.mutations.filter((m) => m.path === "/api/session/login");
+    expect(logins.map((m) => m.csrf)).toEqual(["csrf-dead", "csrf-live"]);
+  });
+
+  it("in a session view a 403 CSRF whose session is gone becomes a 401: never a retry (M2)", async () => {
+    const heard: ProblemError[] = [];
+    const stop = onUnauthorized((p) => heard.push(p));
+    await editor.commit("m", { branch: "feature/x", head: "aaaa111" }); // caches csrf-1
+    // the session timed out: no session, so no token — and with anonymous read on, a retry
+    // would have answered from the default branch's snapshot
+    fake.sessionOpen = false;
+    fake.anonymousRead = true;
+    fake.csrfToken = "pre-login-token";
+    const r = await editor.push({ branch: "feature/x", head: "aaaa111" });
+    stop();
+    expect(r.problem).toMatchObject({ status: 401, code: "UNAUTHENTICATED" });
+    expect(fake.mutations.filter((m) => m.path === "/api/push")).toHaveLength(1);
+    expect(heard.map((p) => p.code)).toEqual(["UNAUTHENTICATED"]);
+  });
+
+  it("in a session view a 403 CSRF of a live session stays a 403, and the next request reads a fresh token", async () => {
+    await editor.commit("m", { branch: "feature/x", head: "aaaa111" }); // caches csrf-1
+    fake.csrfToken = "rotated";
+    const r = await editor.push({ branch: "feature/x", head: "aaaa111" });
+    expect(r.problem).toMatchObject({ status: 403, code: "CSRF" });
+    expect(fake.mutations.filter((m) => m.path === "/api/push")).toHaveLength(1);
+    const next = await editor.push({ branch: "feature/x", head: "aaaa111" });
+    expect(next.problem).toBeUndefined();
+    expect(fake.mutations.at(-1)!.csrf).toBe("rotated");
+  });
+});
+
+describe("the 401 listener (ANR-C2)", () => {
+  it("hears every 401 a call answers, before the caller; nothing else; and stops when told", async () => {
+    const heard: string[] = [];
+    const stop = onUnauthorized((p) => heard.push(`${p.status} ${p.code}`));
+    fake.sessionOpen = false;
+    await editor.status();
+    fake.anonymousRead = true;
+    fake.anonymousOff = true;
+    await editor.explorer();
+    await editor.readFile("rules-src/checks/FDA/FDA-SD1142.yaml");
+    fake.anonymousOff = false;
+    expect((await editor.explorer()).problem).toBeUndefined();
+    expect((await editor.branches()).problem?.code).toBe("UNAUTHENTICATED");
+    expect(heard).toEqual([
+      "401 UNAUTHENTICATED",
+      "401 ANONYMOUS_READ_OFF",
+      "401 ANONYMOUS_READ_OFF",
+      "401 UNAUTHENTICATED",
+    ]);
+    stop();
+    expect((await editor.branches()).problem?.status).toBe(401);
+    expect(heard).toHaveLength(4);
   });
 });
 

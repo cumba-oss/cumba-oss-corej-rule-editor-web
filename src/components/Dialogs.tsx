@@ -479,25 +479,63 @@ export function LeaveDialog({
   );
 }
 
-// ---- Session expired mid-edit (§5.2, review L4) ----------------------------------------------
+// ---- Session expired mid-edit (§5.2, review L4), and the anonymous view's login --------------
+
+/**
+ * Why the login dialog opens: a session was lost (`relogin`, worded from the 401); or, in the
+ * anonymous view (PLAN-feature-rule-editor-anonymous-read-ui.md), the visitor asked to log in
+ * (`login`), tried to save (`save`), or anonymous read went off (`modeOff`). The anonymous
+ * purposes are a first login: they never say a session ended (ANR-C6).
+ */
+export type ReauthPurpose = "relogin" | "login" | "save" | "modeOff";
 
 interface ReauthProps {
   opened: boolean;
   loginName: string;
   /** Why the session was lost (the 401's problem), when known; a plain expiry otherwise. */
   reason?: ProblemError | null;
+  /** Why the dialog opens; `relogin` by default. */
+  purpose?: ReauthPurpose;
   onLoggedIn: (session: SessionInfoT) => void;
   onCancel: () => void;
 }
 
 const KEPT = "Your buffers are kept — log in again and the save is retried.";
 
+/** Kept through a first login from the anonymous view (ANR-Q2 (a)). */
+const KEPT_ANONYMOUS = "Your open tabs and unsaved edits are kept.";
+
 /**
- * The dialog's title and text: a plain expiry, or `401 SESSION_EVICTED` — the server ended an
- * idle session because of its session limit (`reason` `USER_LIMIT`: the user opened more sessions
- * than one user may hold; `EDIT_LIMIT`: another author logged in at the cap of edit sessions).
+ * The dialog's title and text. A first login from the anonymous view names what a login gives,
+ * whatever `reason` says (a stale cookie's `SESSION_EVICTED` at landing never titles it, ANR-C6).
+ * A re-login says why the session was lost: a plain expiry, or `401 SESSION_EVICTED` — the server
+ * ended an idle session because of its session limit (`reason` `USER_LIMIT`: the user opened more
+ * sessions than one user may hold; `EDIT_LIMIT`: another author logged in at the cap of edit
+ * sessions).
  */
-export function reauthText(reason?: ProblemError | null): { title: string; text: string } {
+export function reauthText(
+  reason?: ProblemError | null,
+  purpose: ReauthPurpose = "relogin",
+): { title: string; text: string } {
+  switch (purpose) {
+    case "login":
+      return {
+        title: "Log in",
+        text: `You are not logged in. Log in with a personal access token to save, commit or switch branches. ${KEPT_ANONYMOUS}`,
+      };
+    case "save":
+      return {
+        title: "Log in to save",
+        text: "Saving needs a login. Your edits are kept — log in and the save is retried; the default branch is read-only, so it may ask for a branch of your own first.",
+      };
+    case "modeOff":
+      return {
+        title: "Log in",
+        text: `This instance no longer serves anonymous reading. Log in to continue. ${KEPT_ANONYMOUS}`,
+      };
+    case "relogin":
+      break;
+  }
   if (reason?.code !== "SESSION_EVICTED") {
     return { title: "Session expired", text: `Your session expired. ${KEPT}` };
   }
@@ -518,9 +556,21 @@ export function reauthText(reason?: ProblemError | null): { title: string; text:
   }
 }
 
-/** A 401 on Save keeps every buffer in the browser; this dialog re-authenticates, then the save retries. */
-export function ReauthDialog({ opened, loginName, reason, onLoggedIn, onCancel }: ReauthProps) {
-  const { title, text } = reauthText(reason);
+/**
+ * A 401 on Save keeps every buffer in the browser; this dialog re-authenticates, then the save
+ * retries. The anonymous view logs in through it too (ANR-C6): the shell stays mounted, so the
+ * tabs and their edits stay (ANR-Q2 (a)).
+ */
+export function ReauthDialog({
+  opened,
+  loginName,
+  reason,
+  purpose = "relogin",
+  onLoggedIn,
+  onCancel,
+}: ReauthProps) {
+  const { title, text } = reauthText(reason, purpose);
+  const retries = purpose === "relogin" || purpose === "save";
   return (
     <Modal opened={opened} onClose={onCancel} title={title}>
       <Stack gap="sm">
@@ -528,7 +578,7 @@ export function ReauthDialog({ opened, loginName, reason, onLoggedIn, onCancel }
         <LoginForm
           initialLogin={loginName}
           onLoggedIn={onLoggedIn}
-          submitLabel="Log in and retry"
+          submitLabel={retries ? "Log in and retry" : "Log in"}
         />
       </Stack>
     </Modal>

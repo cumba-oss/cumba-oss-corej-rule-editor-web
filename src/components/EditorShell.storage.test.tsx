@@ -31,7 +31,7 @@ function renderShell(session: Partial<SessionInfoT> = {}, withWork?: string) {
         repository: { url: "u", owner: "cumba", name: "rules", forge: "gitea" },
         workspaceRetention: withWork === undefined ? undefined : { clean: "1 day", withWork },
       }}
-      session={{ ...fake.user, mode: "EDIT", ...session }}
+      viewer={{ kind: "session", session: { ...fake.user, mode: "EDIT", ...session } }}
       onSession={onSession}
       onLoggedOut={onLoggedOut}
     />,

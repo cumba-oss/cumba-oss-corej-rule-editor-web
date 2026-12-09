@@ -42,6 +42,12 @@ export type HitT = Schemas["Hit"];
 /** The session's mode: the server enforces it, the UI only hides what a mode may not do. */
 export type AccessModeT = NonNullable<SessionInfoT["mode"]>;
 
+/**
+ * Who looks at the editor: a visitor without a session (anonymous read of the default branch,
+ * read-only — PLAN-feature-rule-editor-anonymous-read-ui.md ANR-Q1), or a logged-in session.
+ */
+export type Viewer = { kind: "anonymous" } | { kind: "session"; session: SessionInfoT };
+
 // ---- the engine (phase 3) -----------------------------------------------------------------
 
 export type EngineInfoT = Schemas["EngineInfo"];

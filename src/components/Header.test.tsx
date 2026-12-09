@@ -50,6 +50,18 @@ describe("modeBadge", () => {
     expect(modeBadge(true, null).text).toBe("read-only");
   });
 
+  it("a visitor without a session reads anonymously, read-only, the default branch (ANR-C5)", () => {
+    const badge = modeBadge(true, { ...status, branch: "main", readOnly: true }, true);
+    expect(badge).toEqual({
+      text: "anonymous · read-only · main",
+      tooltip:
+        "You are not logged in. Log in with a personal access token to save, commit or switch branches.",
+      color: "gray",
+    });
+    // before the first status read: the mode alone
+    expect(modeBadge(true, null, true).text).toBe("anonymous · read-only");
+  });
+
   it("an author on a branch edits; on a tag the badge says the tag is read-only", () => {
     expect(modeBadge(false, status)).toMatchObject({ text: "edit", color: "green" });
     const onTag = modeBadge(false, { ...status, branch: "v1.0", refKind: "TAG" });
@@ -67,12 +79,13 @@ describe("Header", () => {
     renderWithProviders(
       <Header
         info={info}
-        session={session}
+        viewer={{ kind: "session", session }}
         status={status}
         unsavedCount={1}
         onOpenBranches={onOpenBranches}
         onCommitPush={onCommitPush}
         onLogout={onLogout}
+        onLogin={vi.fn()}
       />,
     );
     expect(screen.getByText("cumba/rules")).toBeInTheDocument();
@@ -91,12 +104,13 @@ describe("Header", () => {
     renderWithProviders(
       <Header
         info={null}
-        session={{ ...session, mode: "READ_ONLY", name: "" }}
+        viewer={{ kind: "session", session: { ...session, mode: "READ_ONLY", name: "" } }}
         status={null}
         unsavedCount={0}
         onOpenBranches={vi.fn()}
         onCommitPush={vi.fn()}
         onLogout={vi.fn()}
+        onLogin={vi.fn()}
       />,
     );
     // no status yet: the mode alone
@@ -112,12 +126,13 @@ describe("Header", () => {
     renderWithProviders(
       <Header
         info={info}
-        session={{ ...session, mode: "READ_ONLY" }}
+        viewer={{ kind: "session", session: { ...session, mode: "READ_ONLY" } }}
         status={{ ...status, readOnly: true, refKind: "BRANCH", uncommitted: [] }}
         unsavedCount={0}
         onOpenBranches={vi.fn()}
         onCommitPush={vi.fn()}
         onLogout={vi.fn()}
+        onLogin={vi.fn()}
       />,
     );
     const badge = screen.getByLabelText("mode");
@@ -128,16 +143,53 @@ describe("Header", () => {
     ).toBeInTheDocument();
   });
 
+  it("the anonymous view: badge, Log in in place of the user and Log out, the branch button disabled (ANR-C5)", async () => {
+    const user = userEvent.setup();
+    const onLogin = vi.fn();
+    const onOpenBranches = vi.fn();
+    renderWithProviders(
+      <Header
+        info={info}
+        viewer={{ kind: "anonymous" }}
+        status={{ ...status, branch: "main", readOnly: true, uncommitted: [] }}
+        unsavedCount={1}
+        onOpenBranches={onOpenBranches}
+        onCommitPush={vi.fn()}
+        onLogout={vi.fn()}
+        onLogin={onLogin}
+      />,
+    );
+    expect(screen.getByLabelText("mode")).toHaveTextContent("anonymous · read-only · main");
+    const branch = screen.getByRole("button", { name: "branch" });
+    expect(branch).toHaveTextContent("main");
+    expect(branch).toBeDisabled();
+    // the tooltip sits on the wrapper: a disabled button fires no pointer events
+    await user.hover(branch.parentElement!);
+    expect(
+      await screen.findAllByText(
+        "You are not logged in. Log in with a personal access token to save, commit or switch branches.",
+      ),
+    ).not.toHaveLength(0);
+    expect(onOpenBranches).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Commit \+ Push/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Alice Author")).not.toBeInTheDocument();
+    expect(screen.getByText("1 unsaved")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    expect(onLogin).toHaveBeenCalledTimes(1);
+  });
+
   it("disables Commit + Push when nothing is pending", () => {
     renderWithProviders(
       <Header
         info={info}
-        session={session}
+        viewer={{ kind: "session", session }}
         status={{ ...status, uncommitted: [], unpushed: { unpushed: false, aheadCount: 0 } }}
         unsavedCount={0}
         onOpenBranches={vi.fn()}
         onCommitPush={vi.fn()}
         onLogout={vi.fn()}
+        onLogin={vi.fn()}
       />,
     );
     expect(screen.getByRole("button", { name: "Commit + Push" })).toBeDisabled();
@@ -157,12 +209,13 @@ describe("Header", () => {
     const { container } = renderWithProviders(
       <Header
         info={info}
-        session={session}
+        viewer={{ kind: "session", session }}
         status={status}
         unsavedCount={0}
         onOpenBranches={vi.fn()}
         onCommitPush={vi.fn()}
         onLogout={vi.fn()}
+        onLogin={vi.fn()}
       />,
     );
     expect(await screen.findByRole("link", { name: "made by X" })).toHaveAttribute(

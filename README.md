@@ -75,6 +75,48 @@ and Save re-authenticates in the dialog (a read's `401` is a notice). The settin
 *Discard* restores changed files to the last commit and deletes new ones; it never touches
 commits or other branches (the rest README, § Server-side rules).
 
+### Anonymous read
+
+When the rest app serves **anonymous read** (`editor.anonymous.enabled`, a public repository;
+`GET /api/info` → `anonymousRead: true`), a visitor without a session lands straight in the editor,
+read-only, on the **default branch** as the server's snapshot holds it — not on the login page
+(`PLAN-feature-rule-editor-anonymous-read-ui.md`). With the mode off, the login page stays the
+landing page.
+
+- **What a visitor sees and does:** the badge reads *anonymous · read-only · <default branch>*; the
+  branch button is disabled (the snapshot is that one branch); a **Log in** button stands where
+  the user name and *Log out* are. The Explorer, the search, opening rules and scenarios, the
+  analysis, **Run** with its report, and the packages with **Export** all work. *New rule*,
+  *New package*, Commit + Push and the branch picker are not offered; buffers can be edited, and
+  **Save asks to log in** (*Log in to save*). The view state comes from `GET /api/status`, which
+  the server answers without a session with the snapshot's view (`anonymous: true`).
+- **The limits** are the server's anonymous ones (rest README, § Anonymous read): searches,
+  runs and exports per minute and per address (`429 RATE_LIMITED`), one run or export at a time
+  (`409 RUN_IN_PROGRESS`), a run pool of its own (`503 RUN_BUSY`), a run and export timeout —
+  each worded for the search, the run or the export that hit it.
+- **The snapshot moves on** at most every refresh interval of the server: the view re-reads its
+  status when the window gets the focus, and after a run compares the head the run read. A moved
+  head reloads the Explorer and the caches and says *"The default branch moved on — the view now
+  shows <head>."*
+- **Logging in keeps the work:** the editor stays as it is — open tabs and unsaved edits are
+  kept — and then loads the user's own view (their branch or workspace). A save that asked for the
+  login is retried with the session; the default branch is never writable, so the first save
+  answers `409 DEFAULT_BRANCH` and opens the branch picker — the edits move to the new branch.
+  *Log out* with anonymous read on returns to a fresh anonymous view.
+- **Anonymous read going off** (the server's probe found the repository no longer public):
+  every read answers `401 ANONYMOUS_READ_OFF`; the editor stays, its buffers stay, and the login
+  dialog says *"This instance no longer serves anonymous reading. Log in to continue."* — closing
+  it leaves a banner with the same text and a Log in button.
+- **A session that expires while anonymous read is on** is answered by the snapshot, not by a
+  `401`: a status or Explorer read of a logged-in view that comes back `anonymous: true` is
+  treated as the session lost — the *Session expired* dialog, the view left as it was.
+- **CSRF:** the token of a visitor lives in a pre-login session that ends after 15 minutes idle.
+  In the anonymous view (and for the login itself) a `403 CSRF` is retried **once** with a fresh
+  token — the server's CSRF filter rejected the request before it did anything. In a logged-in
+  view a `403 CSRF` means the session timed out: it is never retried (that would quietly continue
+  on the anonymous snapshot); `/api/session` is re-read and a `401` there opens the re-login
+  dialog.
+
 ## Layout of the code
 
 | directory | what |

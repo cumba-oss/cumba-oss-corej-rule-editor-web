@@ -67,21 +67,108 @@ async function fetchCsrf(): Promise<{ headerName: string; token: string }> {
   return { headerName: data.headerName, token: data.token };
 }
 
+/** The cached CSRF token, fetched when there is none; a failed fetch is not cached. */
+function csrf(): Promise<{ headerName: string; token: string }> {
+  csrfInfo ??= fetchCsrf().catch((e: unknown) => {
+    csrfInfo = null;
+    throw e;
+  });
+  return csrfInfo;
+}
+
+/**
+ * Whether the SPA shows the anonymous view (no session; PLAN-feature-rule-editor-anonymous-read-ui.md
+ * ANR-Q1): set by the session gate whenever it picks the viewer. It decides the scope of the CSRF
+ * retry (ANR-C1) and how a packages problem is worded for a visitor who never had a session.
+ */
+let anonymous = false;
+
+/** Tell the client which view the SPA shows (called by the session gate). */
+export function setAnonymousView(on: boolean): void {
+  anonymous = on;
+}
+
+/** Whether the SPA shows the anonymous view (see {@link setAnonymousView}). */
+export function anonymousView(): boolean {
+  return anonymous;
+}
+
+/** The login request: its `403 CSRF` is retried in every view. */
+function isLogin(request: Request): boolean {
+  return new URL(request.url).pathname.endsWith("/api/session/login");
+}
+
+/** The problem `code` of a response, read from a clone (the body stays for openapi-fetch). */
+async function problemCode(response: Response): Promise<string | null> {
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  return typeof body === "object" &&
+    body !== null &&
+    "code" in body &&
+    typeof body.code === "string"
+    ? body.code
+    : null;
+}
+
+/** The answer a session view gets for a `403 CSRF` whose session is gone (see csrfMiddleware). */
+function sessionExpired(): Response {
+  return new Response(
+    JSON.stringify({
+      type: "about:blank",
+      title: "Unauthorized",
+      status: 401,
+      code: "UNAUTHENTICATED",
+      detail: "your session expired: log in again",
+    }),
+    { status: 401, headers: { "content-type": "application/problem+json" } },
+  );
+}
+
+/**
+ * The pristine copy of each request whose `403 CSRF` may be retried, taken before its body is
+ * consumed (a sent request cannot be sent again).
+ */
+const retryable = new WeakMap<Request, Request>();
+
 /**
  * Attaches the session's CSRF token to every mutating request, the login included — the server
  * refuses a mutating request without it (`403 CSRF`). The token is fetched lazily and cached
  * until {@link resetCsrf}; a failed fetch is not cached, so the next request retries.
+ *
+ * A `403 CSRF` (never `FORBIDDEN`) is answered by the server's CSRF filter before any controller,
+ * so the request applied nothing (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-F6, ANR-C1):
+ * - in the anonymous view, and for the login in every view, the token died with the pre-login
+ *   session (it lives 15 minutes idle): the token is read afresh and the request re-issued ONCE —
+ *   the second answer stands, whatever it is;
+ * - in a session view any other request's `403 CSRF` means the session timed out (no session, no
+ *   token). It is never retried — a retry would quietly turn an expired login into anonymous
+ *   answers from the default branch. `/api/session` is re-read: a `401` there turns the answer
+ *   into `401 UNAUTHENTICATED`, so the caller's session-loss path (the re-login dialog) takes it;
+ *   a live session leaves the `403` as it is.
  */
 const csrfMiddleware: Middleware = {
   async onRequest({ request }) {
     if (!MUTATING.has(request.method)) return request;
-    csrfInfo ??= fetchCsrf().catch((e: unknown) => {
-      csrfInfo = null;
-      throw e;
-    });
-    const { headerName, token } = await csrfInfo;
+    const { headerName, token } = await csrf();
     request.headers.set(headerName, token);
+    if (anonymous || isLogin(request)) retryable.set(request, request.clone());
     return request;
+  },
+  async onResponse({ request, response, options }) {
+    if (response.status !== 403 || !MUTATING.has(request.method)) return undefined;
+    if ((await problemCode(response)) !== "CSRF") return undefined;
+    resetCsrf();
+    const pristine = retryable.get(request);
+    retryable.delete(request);
+    if (pristine) {
+      const { headerName, token } = await csrf();
+      pristine.headers.set(headerName, token);
+      return options.fetch(pristine);
+    }
+    const s = await getClient().GET("/api/session");
+    return s.response.status === 401 ? sessionExpired() : undefined;
   },
 };
 
@@ -146,11 +233,6 @@ export type ApiResult<T> =
   { data: T; problem?: undefined } | { data?: undefined; problem: ProblemError };
 
 /**
- * Run an openapi-fetch call and fold its `{ data, error, response }` into an {@link ApiResult}.
- * A thrown fetch error (network down, CSRF fetch failed) becomes a `NETWORK` problem so no
- * caller needs a try/catch.
- */
-/**
  * The last `401 SESSION_EVICTED` any call answered, kept until a login succeeds. The server answers
  * it once, to whichever request of the ended session comes first — usually an analysis while the
  * author types — so the re-authentication dialog asks here why the session ended instead of
@@ -168,6 +250,27 @@ export function forgetSessionEviction(): void {
   lastEviction = null;
 }
 
+/** Listeners of every `401` a call answers (ANR-C2: one entry point; the shell decides). */
+const unauthorizedListeners = new Set<(problem: ProblemError) => void>();
+
+/**
+ * Subscribe to every `401` any {@link call} answers — the one place the editor shell hears that a
+ * request needed a session (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-C2). The callers
+ * keep their own messages; the listener runs before the caller sees the problem. Returns the
+ * unsubscribe function.
+ */
+export function onUnauthorized(listener: (problem: ProblemError) => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+/**
+ * Run an openapi-fetch call and fold its `{ data, error, response }` into an {@link ApiResult}.
+ * A thrown fetch error (network down, CSRF fetch failed) becomes a `NETWORK` problem so no
+ * caller needs a try/catch.
+ */
 export async function call<T>(
   request: Promise<{ data?: T; error?: unknown; response: Response }>,
 ): Promise<ApiResult<T>> {
@@ -175,7 +278,10 @@ export async function call<T>(
     const { data, error, response } = await request;
     if (!response.ok) {
       const problem = toProblem(error, response);
-      if (problem.status === 401 && problem.code === "SESSION_EVICTED") lastEviction = problem;
+      if (problem.status === 401) {
+        if (problem.code === "SESSION_EVICTED") lastEviction = problem;
+        for (const listener of [...unauthorizedListeners]) listener(problem);
+      }
       return { problem };
     }
     return { data: data as T };

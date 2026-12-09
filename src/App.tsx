@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Center, Loader } from "@mantine/core";
+import { forgetSessionEviction, setAnonymousView } from "./api/client";
 import * as editor from "./api/editor";
-import type { ServiceInfoT, SessionInfoT } from "./api/types";
+import type { ServiceInfoT, SessionInfoT, Viewer } from "./api/types";
 import { EditorShell } from "./components/EditorShell";
 import { LoginView } from "./components/LoginView";
 
@@ -34,28 +35,76 @@ export function requestOrder() {
   };
 }
 
+/** Without a session: anonymous read when the info offers it, else the login page (null). */
+function withoutSession(info: ServiceInfoT | null): Viewer | null {
+  return info?.anonymousRead ? { kind: "anonymous" } : null;
+}
+
 /**
- * Session gate: `GET /api/info` names the bound repository, `GET /api/session` says whether a
- * session exists (401 ⇒ the login page). Anonymous read (an opt-in for public repositories) is
- * not surfaced by the SPA in phase 2 — the editor is a logged-in tool.
+ * Session gate: `GET /api/info` names the bound repository and whether it serves anonymous read,
+ * `GET /api/session` says whether a session exists. A session ⇒ the editor for it; no session and
+ * `info.anonymousRead` ⇒ the editor's anonymous view, read-only, with a Log in in its header
+ * (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-Q1 (a)); otherwise the login page.
+ *
+ * The shell's key is held here: kept when the anonymous visitor logs in and when the same user
+ * logs in again — the shell stays mounted, its tabs and unsaved edits stay (ANR-Q2 (a)) — and
+ * changed when a different user replaces the session, and on logout. A logout re-reads
+ * `/api/info` (read once at mount otherwise, and while the store seeds): with anonymous read on
+ * it lands on a fresh anonymous view, else on the login page.
  */
 export default function App() {
   const [info, setInfo] = useState<ServiceInfoT | null>(null);
-  const [session, setSession] = useState<SessionInfoT | null>(null);
+  const [viewer, setViewer] = useState<Viewer | null>(null);
+  const [shellKey, setShellKey] = useState(0);
   const [ready, setReady] = useState(false);
+  /** The viewer as last shown, for the handlers (a ref: they must not change with it). */
+  const shown = useRef<Viewer | null>(null);
+
+  /**
+   * Shows a viewer (null: the login page). The client learns the view — it scopes the CSRF retry
+   * (ANR-C1) — and the anonymous view forgets a `SESSION_EVICTED` a stale cookie answered at
+   * landing: no session of this visitor ended (ANR-C6).
+   */
+  const show = useCallback((next: Viewer | null) => {
+    shown.current = next;
+    setAnonymousView(next?.kind === "anonymous");
+    if (next?.kind === "anonymous") forgetSessionEviction();
+    setViewer(next);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([editor.info(), editor.session()]).then(([i, s]) => {
       if (cancelled) return;
-      if (!i.problem) setInfo(i.data);
-      if (!s.problem) setSession(s.data);
+      const fresh = i.problem ? null : i.data;
+      if (fresh) setInfo(fresh);
+      show(s.problem ? withoutSession(fresh) : { kind: "session", session: s.data });
       setReady(true);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [show]);
+
+  /** The shell established a session: a different user's is a fresh shell, any other keeps it. */
+  const onSession = useCallback(
+    (session: SessionInfoT) => {
+      const prior = shown.current;
+      if (prior?.kind === "session" && prior.session.id !== session.id) setShellKey((k) => k + 1);
+      show({ kind: "session", session });
+    },
+    [show],
+  );
+
+  /** Logged out (or the forge ended the access): a fresh shell for the view the info now offers. */
+  const onLoggedOut = useCallback(() => {
+    void editor.info().then((i) => {
+      const fresh = i.problem ? null : i.data;
+      if (fresh) setInfo(fresh);
+      setShellKey((k) => k + 1);
+      show(withoutSession(fresh));
+    });
+  }, [show]);
 
   const seeding = storeSeeding(info);
   const order = useRef(requestOrder());
@@ -83,16 +132,16 @@ export default function App() {
       </Center>
     );
   }
-  if (!session) {
-    return <LoginView info={info} onLoggedIn={setSession} />;
+  if (!viewer) {
+    return <LoginView info={info} onLoggedIn={onSession} />;
   }
   return (
     <EditorShell
-      key={session.id}
+      key={shellKey}
       info={info}
-      session={session}
-      onSession={setSession}
-      onLoggedOut={() => setSession(null)}
+      viewer={viewer}
+      onSession={onSession}
+      onLoggedOut={onLoggedOut}
     />
   );
 }

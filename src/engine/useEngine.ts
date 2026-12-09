@@ -12,6 +12,7 @@ import type {
 } from "../api/types";
 import { CHECKS_DIR, DOCS_DIR, isDirty, type Tab } from "../state/tabs";
 import type { JsonSchema } from "./schemaWalk";
+import { limitProblemText } from "../components/packageProblems";
 
 /** How long the editor waits after the last keystroke before analysing (§5.4). */
 export const ANALYSIS_DEBOUNCE_MS = 400;
@@ -324,7 +325,7 @@ export function useRuns(epoch: string) {
     async (
       rule: { path: string; content: string; docs?: string },
       scenario: { path: string; content: string },
-    ): Promise<{ report: RunReportT | null; error: string | null }> => {
+    ): Promise<{ report: RunReportT | null; error: string | null; head: string | null }> => {
       setBusy(true);
       try {
         const r = await editor.run(
@@ -335,9 +336,11 @@ export function useRuns(epoch: string) {
           rule.docs,
         );
         if (r.problem) {
-          const error = `${r.problem.detail} (${r.problem.code})`;
+          // the server's limits are worded for the run (ANR-C4), anything else as it answered
+          const error =
+            limitProblemText(r.problem, "run") ?? `${r.problem.detail} (${r.problem.code})`;
           setErrors((e) => ({ ...e, [rule.path]: { error, branch: epoch } }));
-          return { report: null, error };
+          return { report: null, error, head: null };
         }
         const report = r.data.report ?? {};
         // what the server says it judged, on which branch — not what the client meant to send
@@ -367,7 +370,7 @@ export function useRuns(epoch: string) {
             branch,
           },
         }));
-        return { report, error: null };
+        return { report, error: null, head: r.data.head || null };
       } finally {
         setBusy(false);
       }

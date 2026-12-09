@@ -13,6 +13,7 @@ import {
 } from "@mantine/core";
 import { search, type SearchFilters } from "../api/editor";
 import type { HitT } from "../api/types";
+import { limitProblemText } from "./packageProblems";
 
 interface Props {
   opened: boolean;
@@ -49,7 +50,8 @@ export function SearchDialog({ opened, onClose, onOpen }: Props) {
     setBusy(false);
     if (result.problem) {
       setHits(null);
-      setError(result.problem.detail);
+      // the server's search limit (anonymously 30 a minute) worded as such (ANR-C4)
+      setError(limitProblemText(result.problem, "search") ?? result.problem.detail);
       return;
     }
     setHits(result.data.hits ?? []);

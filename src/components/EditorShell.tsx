@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { AppShell, Box, Button, Group, Tabs, Text } from "@mantine/core";
+import { Alert, AppShell, Box, Button, Group, Tabs, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { sessionEviction, type ProblemError } from "../api/client";
+import { onUnauthorized, sessionEviction, type ProblemError } from "../api/client";
 import * as editor from "../api/editor";
 import type {
   ChangedFileT,
@@ -13,6 +13,7 @@ import type {
   ServiceInfoT,
   SessionInfoT,
   StatusT,
+  Viewer,
 } from "../api/types";
 import {
   expectationProposal,
@@ -67,20 +68,29 @@ import {
   SaveCheckDialog,
   WorkspaceEvictedDialog,
   type CommitPushOutcome,
+  type ReauthPurpose,
   type SaveCheckQuestion,
 } from "./Dialogs";
 import { EditorTabs } from "./EditorTabs";
 import { Explorer } from "./Explorer";
 import { Header } from "./Header";
 import { NewRuleDialog } from "./NewRuleDialog";
+import { ANONYMOUS_READ_OFF_TEXT } from "./packageProblems";
 import { PackagesPanel } from "./PackagesPanel";
 import { SearchDialog } from "./SearchDialog";
 import { WorkspaceNoticeBanner } from "./WorkspaceNotice";
 
 interface Props {
   info: ServiceInfoT | null;
-  session: SessionInfoT;
-  /** The session was re-established after a 401 (the server rotated the id). */
+  /**
+   * Who looks: a session, or a visitor of the anonymous view (PLAN-feature-rule-editor-anonymous-read-ui.md).
+   * The shell stays mounted when an anonymous visitor logs in (ANR-Q2 (a)): the viewer changes.
+   */
+  viewer: Viewer;
+  /**
+   * A session was established: re-established after a 401 (the server rotated the id), or the
+   * anonymous visitor logged in.
+   */
   onSession: (session: SessionInfoT) => void;
   onLoggedOut: () => void;
 }
@@ -127,6 +137,30 @@ interface Leave {
   onCancel: () => void;
 }
 
+/** The open login dialog: why it opened, the 401 behind it, and what to retry after the login. */
+interface Reauth {
+  purpose: ReauthPurpose;
+  reason: ProblemError | null;
+  retry: (() => void) | null;
+}
+
+/**
+ * Whether a status or explorer answer is the anonymous snapshot's (`anonymous: true`). In a session
+ * viewer that means the session ended: an expired cookie no longer authenticates, and while
+ * anonymous read is on the server answers the snapshot instead of a 401 (ANR-C7, ANR-C10).
+ */
+function anonymousAnswer(answer: object): boolean {
+  return "anonymous" in answer && answer.anonymous === true;
+}
+
+/** A session view's status or explorer read was answered anonymously: the session expired. */
+const EXPIRED_BEHIND_ANONYMOUS: ProblemError = {
+  status: 401,
+  code: "UNAUTHENTICATED",
+  detail: "your session expired: the server answered the anonymous view",
+  extra: {},
+};
+
 /**
  * The IDE composition of PLAN-rule-editor §5.3 and every flow of §5.2: open / edit / save,
  * Save → "Push now?", Commit + Push, branch switch with the clean-tree rule, the exit guard,
@@ -137,9 +171,18 @@ interface Leave {
  * so the Explorer reloads whenever a status read shows another head. An author's first save makes
  * their workspace on the server ("Preparing your workspace…"); the server's refusals around it
  * (`WORKSPACE_CAPACITY`, `WORKSPACE_EVICTED`, `TAG_VIEW`) keep the edits in the tab and say why.
+ *
+ * Anonymous view (PLAN-feature-rule-editor-anonymous-read-ui.md): a visitor without a session reads
+ * the default branch's snapshot — open, search, run, export — read-only like a READ_ONLY session,
+ * with no branch picker, no logout and no workspace notice. The view state comes from
+ * `GET /api/status` as for a session (ANR-C7), so `epoch`, `seenAt` and the header need no special
+ * path; `readOnly` and the anonymous UI follow `viewer.kind`, never `status.anonymous`. Logging in
+ * keeps the shell, its tabs and their edits (ANR-Q2 (a)) and then loads the session's own view.
  */
-export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
-  const readOnly = session.mode !== "EDIT";
+export function EditorShell({ info, viewer, onSession, onLoggedOut }: Props) {
+  const anonymous = viewer.kind === "anonymous";
+  const session = viewer.kind === "session" ? viewer.session : null;
+  const readOnly = anonymous || session?.mode !== "EDIT";
   const [status, setStatus] = useState<StatusT | null>(null);
   const [tree, setTree] = useState<ExplorerTreeT | null>(null);
   const [tabs, dispatch] = useReducer(tabsReducer, EMPTY_TABS);
@@ -157,9 +200,19 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const [commitPushOpen, setCommitPushOpen] = useState(false);
   const [dirtyTree, setDirtyTree] = useState<DirtyTree | null>(null);
   const [leave, setLeave] = useState<Leave | null>(null);
-  const [reauthRetry, setReauthRetry] = useState<(() => void) | null>(null);
-  /** The 401 that lost the session, for the dialog's wording (`SESSION_EVICTED` names the limit). */
-  const [reauthReason, setReauthReason] = useState<ProblemError | null>(null);
+  /**
+   * The login dialog, while open: a lost session (worded from its 401 — `SESSION_EVICTED` names
+   * the limit) or the anonymous view's first login (ANR-C6), and what to retry after the login.
+   */
+  const [reauth, setReauth] = useState<Reauth | null>(null);
+  /**
+   * The retry of the last login, run after the re-render that login caused — never by the
+   * dialog's handler itself, which still holds the closures of the viewer it replaced (RV-ANR H4).
+   */
+  const [pendingRetry, setPendingRetry] = useState<{ run: () => void } | null>(null);
+  /** Anonymous read went off while the visitor read (`401 ANONYMOUS_READ_OFF`, ANR-C2). */
+  const [modeOff, setModeOff] = useState(false);
+  const modeOffSeen = useRef(false);
   /** The branch the removed workspace was on, while the user decides where a refused save goes. */
   const [evictedTo, setEvictedTo] = useState<string | null>(null);
   const [closingDirty, setClosingDirty] = useState<string | null>(null);
@@ -220,41 +273,82 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   const seenAt = useRef<string | null>(null);
   /** What to reload when a status read finds the session on another head (set below). */
   const headMoved = useRef<(() => void) | null>(null);
+  /** Reloads the view after a re-login the status or explorer read asked for (set below). */
+  const reloadView = useRef<(() => void) | null>(null);
+  /**
+   * The viewer the reads below answer for — updated by the viewer-change effect, before the
+   * deferred retry runs — and its generation: an answer to a read issued for the previous viewer
+   * is dropped (a read in flight across the login would otherwise land in the session's view).
+   */
+  const shownViewer = useRef(viewer.kind);
+  const viewerGen = useRef(0);
 
-  const refreshStatus = useCallback(
-    (): Promise<StatusT | null> =>
-      editor.status().then((r) => {
-        if (r.problem) {
-          if (accessLost(r.problem)) return null;
-          // SESSION_EVICTED is answered once; a later read of the same dead session answers
-          // UNAUTHENTICATED, which must not erase why it ended before the dialog says so
-          const prior = sessionLost.current;
-          sessionLost.current =
-            r.problem.status !== 401 ? null : prior?.code === "SESSION_EVICTED" ? prior : r.problem;
-          if (!sessionLost.current) notifyProblem("Workspace status", r.problem);
-          return null;
+  /**
+   * In a session viewer an anonymous answer means the session ended (ANR-C10): handled as a 401 —
+   * `sessionLost` (a prior `SESSION_EVICTED` keeps its reason) and the "Session expired" dialog,
+   * which reloads the view after the login unless a save's dialog is open already.
+   */
+  const anonymousBehindSession = useCallback((): void => {
+    const prior = sessionLost.current;
+    sessionLost.current = prior?.code === "SESSION_EVICTED" ? prior : EXPIRED_BEHIND_ANONYMOUS;
+    const reason = sessionEviction() ?? sessionLost.current;
+    setReauth(
+      (open) => open ?? { purpose: "relogin", reason, retry: () => reloadView.current?.() },
+    );
+  }, []);
+
+  const refreshStatus = useCallback((): Promise<StatusT | null> => {
+    const gen = viewerGen.current;
+    return editor.status().then((r) => {
+      if (gen !== viewerGen.current) return null;
+      if (r.problem) {
+        if (accessLost(r.problem)) return null;
+        // SESSION_EVICTED is answered once; a later read of the same dead session answers
+        // UNAUTHENTICATED, which must not erase why it ended before the dialog says so
+        const prior = sessionLost.current;
+        sessionLost.current =
+          r.problem.status !== 401 ? null : prior?.code === "SESSION_EVICTED" ? prior : r.problem;
+        if (!sessionLost.current) notifyProblem("Workspace status", r.problem);
+        return null;
+      }
+      if (shownViewer.current === "session" && anonymousAnswer(r.data)) {
+        // never into the view: the tree, the epoch and the run reports stay where they were
+        anonymousBehindSession();
+        return null;
+      }
+      sessionLost.current = null;
+      setStatus(r.data);
+      // a view of the shared repository follows its ref: another head is other content. (A
+      // workspace's head moves only by this shell's own actions, which reload what they need.)
+      const at = `${r.data.branch ?? ""}\u0000${r.data.head ?? ""}`;
+      const moved = seenAt.current !== null && seenAt.current !== at;
+      seenAt.current = at;
+      if (moved && r.data.workspace === false) {
+        headMoved.current?.();
+        // the anonymous snapshot follows the default branch at most every refresh interval:
+        // say so, the reload alone would change the visitor's view unexplained (ANR-C3)
+        if (shownViewer.current === "anonymous") {
+          notifications.show({
+            color: "blue",
+            title: "View updated",
+            message: `The default branch moved on — the view now shows ${(r.data.head ?? "").slice(0, 7)}.`,
+          });
         }
-        sessionLost.current = null;
-        setStatus(r.data);
-        // a view of the shared repository follows its ref: another head is other content. (A
-        // workspace's head moves only by this shell's own actions, which reload what they need.)
-        const at = `${r.data.branch ?? ""}\u0000${r.data.head ?? ""}`;
-        const moved = seenAt.current !== null && seenAt.current !== at;
-        seenAt.current = at;
-        if (moved && r.data.workspace === false) headMoved.current?.();
-        return r.data;
-      }),
-    [accessLost],
-  );
+      }
+      return r.data;
+    });
+  }, [accessLost, anonymousBehindSession]);
 
-  const refreshTree = useCallback(
-    (): Promise<void> =>
-      editor.explorer().then((r) => {
-        if (r.problem) notifyProblem("Explorer", r.problem);
-        else setTree(r.data);
-      }),
-    [],
-  );
+  const refreshTree = useCallback((): Promise<void> => {
+    const gen = viewerGen.current;
+    return editor.explorer().then((r) => {
+      if (gen !== viewerGen.current) return;
+      if (r.problem) notifyProblem("Explorer", r.problem);
+      else if (shownViewer.current === "session" && anonymousAnswer(r.data))
+        anonymousBehindSession();
+      else setTree(r.data);
+    });
+  }, [anonymousBehindSession]);
 
   useEffect(() => {
     void refreshStatus();
@@ -279,14 +373,19 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
    * remote branch, a discard): the suite, related-rule, schema and function caches reload (review 9).
    */
   const [cacheGen, setCacheGen] = useState(0);
-  const cacheKey = `${epoch}\u0000${cacheGen}`;
+  // the viewer is part of the key: a login from the anonymous view reloads every cache (RV-ANR M1)
+  const cacheKey = `${epoch}\u0000${cacheGen}\u0000${viewer.kind}`;
   const invalidateCaches = useCallback(() => setCacheGen((n) => n + 1), []);
   useEffect(() => {
     headMoved.current = () => {
       void refreshTree();
       invalidateCaches();
     };
-  }, [refreshTree, invalidateCaches]);
+    reloadView.current = () => {
+      void refreshStatus();
+      void refreshTree();
+    };
+  }, [refreshStatus, refreshTree, invalidateCaches]);
   const {
     byPath: analyses,
     retry: retryAnalysis,
@@ -476,17 +575,20 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   /**
    * A packages request found the session gone: `FORGE_REFUSED` logs out, any other 401 opens the
    * re-authentication dialog with the reason the session ended (`SESSION_EVICTED` names the limit,
-   * Q42) and retries after the login — the same path as a save's.
+   * Q42) and retries after the login — the same path as a save's. In a session view that includes
+   * `ANONYMOUS_READ_OFF` (an expired cookie on a reader endpoint while anonymous read is off).
    */
   const packagesAuthLost = useCallback(
     (problem: ProblemError, retry: () => void): boolean => {
       if (accessLost(problem)) return true;
       if (problem.status !== 401) return false;
-      setReauthReason(sessionEviction() ?? problem);
-      setReauthRetry(() => retry);
+      // the anonymous view had no session to lose: the 401 listener decides (a login dialog when
+      // anonymous read went off), the panel words the problem for a visitor (ANR-C2)
+      if (anonymous) return false;
+      setReauth({ purpose: "relogin", reason: sessionEviction() ?? problem, retry });
       return true;
     },
-    [accessLost, setReauthReason, setReauthRetry],
+    [accessLost, anonymous, setReauth],
   );
 
   /**
@@ -588,7 +690,13 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     if (result.error) {
       notifications.show({ color: "red", title: "Run failed", message: result.error });
     }
-  }, [ruleTab, selectedScenario, runs, scenarioTab, docsTab]);
+    // the run read the snapshot as it is now: another head than the view's means the default
+    // branch moved on — the status read reloads the view and says so (ANR-C3)
+    const viewed = seenAt.current;
+    if (anonymous && result.head && viewed !== null && !viewed.endsWith(`\u0000${result.head}`)) {
+      void refreshStatus();
+    }
+  }, [ruleTab, selectedScenario, runs, scenarioTab, docsTab, anonymous, refreshStatus]);
 
   const runRef = useRef(runSelected);
   useEffect(() => {
@@ -701,6 +809,11 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     async (path: string, content: string): Promise<void> => {
       const tab = tabs.tabs.find((t) => t.path === path);
       if (!tab) return;
+      if (anonymous) {
+        // "Log in to save": a first login, then this save again with the session's own save
+        setReauth({ purpose: "save", reason: null, retry: () => void saveRef.current?.(path) });
+        return;
+      }
       if (readOnly) {
         notifications.show({
           color: "yellow",
@@ -714,8 +827,11 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         const lost = sessionLost.current;
         if (lost) {
           // the request that saw SESSION_EVICTED may have been another one (an analysis)
-          setReauthReason(sessionEviction() ?? lost);
-          setReauthRetry(() => () => void saveRef.current?.(path));
+          setReauth({
+            purpose: "relogin",
+            reason: sessionEviction() ?? lost,
+            retry: () => void saveRef.current?.(path),
+          });
         }
         return;
       }
@@ -740,7 +856,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         // the baseline is the text written: keystrokes typed since stay unsaved (RV-P31 H1)
         dispatch({ type: "saved", path, blob: r.data.blob ?? "", content });
         // the write made the workspace again: the server dropped its notice of the removed one
-        if (session.notice) onSession({ ...session, notice: undefined });
+        if (session?.notice) onSession({ ...session, notice: undefined });
         await refreshStatus();
         void refreshTree();
         // the suite rows show the saved scenarios' expectations, so any scenario save reloads it
@@ -757,8 +873,11 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         return;
       }
       if (p.status === 401) {
-        setReauthReason(sessionEviction() ?? p);
-        setReauthRetry(() => () => void saveRef.current?.(path));
+        setReauth({
+          purpose: "relogin",
+          reason: sessionEviction() ?? p,
+          retry: () => void saveRef.current?.(path),
+        });
       } else if (p.code === "WORKSPACE_CAPACITY") {
         // nothing was written: the tab stays dirty and the edits stay here
         notifications.show({
@@ -817,6 +936,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
     // changes nothing at run time.
     [
       tabs.tabs,
+      anonymous,
       readOnly,
       session,
       onSession,
@@ -826,8 +946,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       reloadSuite,
       forgetDisk,
       setPushNowFor,
-      setReauthRetry,
-      setReauthReason,
+      setReauth,
       setBranchOpen,
       setEvictedTo,
     ],
@@ -978,6 +1097,72 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
   useEffect(() => {
     saveRef.current = save;
   }, [save]);
+
+  // ---- the viewer: login from the anonymous view, anonymous read going off ---------------------
+
+  /**
+   * On a viewer change (the anonymous visitor logged in): the reads answer for the new viewer,
+   * `seenAt` starts again — the session's view is not a moved head — and the status and the tree
+   * reload; the caches reload by their key (RV-ANR M1). Declared after the `saveRef` effect and
+   * before the deferred retry, so the retry's reads already answer for the session.
+   */
+  useEffect(() => {
+    if (shownViewer.current === viewer.kind) return;
+    shownViewer.current = viewer.kind;
+    viewerGen.current += 1;
+    seenAt.current = null;
+    void refreshStatus();
+    void refreshTree();
+  }, [viewer.kind, refreshStatus, refreshTree]);
+
+  /**
+   * The deferred retry of a login (RV-ANR H4, RV-ANR-CL M1): effects run in declaration order, so
+   * this one runs after the `saveRef` effect of the render the login caused — the retry saves
+   * with the NEW `save` (the session's viewer, a re-login's session), never the one the dialog's
+   * handler closed over. For every login dialog, a same-user re-login included. A retry runs once.
+   */
+  const retried = useRef<{ run: () => void } | null>(null);
+  useEffect(() => {
+    if (!pendingRetry || retried.current === pendingRetry) return;
+    retried.current = pendingRetry;
+    pendingRetry.run();
+  }, [pendingRetry]);
+
+  /**
+   * The one 401 entry point (ANR-C2), in the anonymous view: `ANONYMOUS_READ_OFF` opens the login
+   * dialog once — the shell stays, the buffers stay; a cancel leaves the banner, and every later
+   * read answering the same code changes nothing. Any other 401 means the SPA called an endpoint
+   * that needs a session: shown, never retried. In a session view the callers' own handlers take
+   * a 401 as session loss (`ANONYMOUS_READ_OFF` included, as `UNAUTHENTICATED`).
+   */
+  useEffect(() => {
+    if (!anonymous) return undefined;
+    return onUnauthorized((problem) => {
+      if (problem.code === "ANONYMOUS_READ_OFF") {
+        if (modeOffSeen.current) return;
+        modeOffSeen.current = true;
+        setModeOff(true);
+        setReauth((open) => open ?? { purpose: "modeOff", reason: problem, retry: null });
+        return;
+      }
+      notifications.show({
+        color: "red",
+        title: "Not available without a login",
+        message: `${problem.detail} (${problem.code})`,
+      });
+    });
+  }, [anonymous]);
+
+  /**
+   * The anonymous view re-reads its status when the window gets the focus: the snapshot follows
+   * the default branch at most every refresh interval, so no timer (ANR-C3).
+   */
+  useEffect(() => {
+    if (!anonymous) return undefined;
+    const onFocus = () => void refreshStatus();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [anonymous, refreshStatus]);
 
   // ---- commit / push ------------------------------------------------------------------------
 
@@ -1175,7 +1360,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       notifyProblem("Dismiss", r.problem);
       return false;
     }
-    onSession({ ...session, notice: undefined });
+    if (session) onSession({ ...session, notice: undefined });
     return true;
   }, [session, onSession]);
 
@@ -1345,12 +1530,13 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
       <AppShell.Header>
         <Header
           info={info}
-          session={session}
+          viewer={viewer}
           status={status}
           unsavedCount={unsaved.length}
           onOpenBranches={() => setBranchOpen(true)}
           onCommitPush={() => setCommitPushOpen(true)}
           onLogout={requestLogout}
+          onLogin={() => setReauth({ purpose: "login", reason: null, retry: null })}
         />
       </AppShell.Header>
       <AppShell.Navbar>
@@ -1387,7 +1573,20 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         </Tabs>
       </AppShell.Navbar>
       <AppShell.Main h="100vh" style={{ display: "flex", flexDirection: "column" }}>
-        <WorkspaceNoticeBanner notice={session.notice} onDismiss={() => void dismissNotice()} />
+        <WorkspaceNoticeBanner notice={session?.notice} onDismiss={() => void dismissNotice()} />
+        {anonymous && modeOff && reauth === null && (
+          <Alert color="orange" title="Anonymous reading ended" aria-label="anonymous read off">
+            <Group justify="space-between" wrap="nowrap">
+              <Text size="sm">{ANONYMOUS_READ_OFF_TEXT}</Text>
+              <Button
+                size="xs"
+                onClick={() => setReauth({ purpose: "modeOff", reason: null, retry: null })}
+              >
+                Log in
+              </Button>
+            </Group>
+          </Alert>
+        )}
         <EngineBanner
           engine={info?.engine}
           branchLevel={tree ? (tree.languageLevel ?? null) : undefined}
@@ -1519,7 +1718,7 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         onOpen={(p) => void openPath(p)}
       />
       <BranchDialog
-        opened={branchOpen}
+        opened={branchOpen && !anonymous}
         onClose={() => setBranchOpen(false)}
         canCreate={!readOnly}
         onSwitch={switchBranch}
@@ -1606,15 +1805,17 @@ export function EditorShell({ info, session, onSession, onLoggedOut }: Props) {
         onCancel={() => setEvictedTo(null)}
       />
       <ReauthDialog
-        opened={reauthRetry !== null}
-        loginName={session.login ?? ""}
-        reason={reauthReason}
-        onCancel={() => setReauthRetry(null)}
+        opened={reauth !== null}
+        loginName={session?.login ?? ""}
+        reason={reauth?.reason ?? null}
+        purpose={reauth?.purpose}
+        onCancel={() => setReauth(null)}
         onLoggedIn={(s) => {
           onSession(s);
-          const retry = reauthRetry;
-          setReauthRetry(null);
-          retry?.();
+          const retry = reauth?.retry ?? null;
+          setReauth(null);
+          // after the re-render with the new session: see the deferred-retry effect
+          if (retry) setPendingRetry({ run: retry });
         }}
       />
       <NewScenarioDialog

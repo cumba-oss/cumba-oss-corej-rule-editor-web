@@ -22,9 +22,11 @@ import type { JsonSchema } from "../engine/schemaWalk";
 
 interface Files {
   files: Map<string, { content: string; blob: string }>;
-  /** The workspace's branch and head, which the engine answers carry. */
+  /** The workspace's branch and head. */
   branch: string;
   head: string;
+  /** What the request looks at — the session's branch, or the anonymous snapshot: the engine answers carry it. */
+  view(): { branch: string; head: string };
   problem(status: number, code: string, detail: string, extra?: Record<string, unknown>): Response;
 }
 
@@ -709,8 +711,8 @@ export class FakeEngine {
         this.analysesAnswered++;
         if (problem) return ws.problem(problem.status, problem.code, problem.code);
         return HttpResponse.json({
-          branch: ws.branch,
-          head: ws.head,
+          branch: ws.view().branch,
+          head: ws.view().head,
           analysis: this.analyse(body.content, body.docs),
         });
       }),
@@ -811,8 +813,7 @@ export class FakeEngine {
         const body = (await request.json()) as (typeof this.runs)[number];
         this.runs.push(body);
         // the branch the run ran on — a switch while it is held does not change it
-        const branch = ws.branch;
-        const head = ws.head;
+        const { branch, head } = ws.view();
         if (this.nextRunProblem) {
           const p = this.nextRunProblem;
           this.nextRunProblem = null;

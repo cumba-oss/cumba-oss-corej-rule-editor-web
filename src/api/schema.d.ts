@@ -557,7 +557,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The dirty states the server tracks: uncommitted files and unpushed commits */
+        /** The dirty states the server tracks: uncommitted files and unpushed commits; without a session the anonymous read snapshot's view (anonymous: true), or 401 ANONYMOUS_READ_OFF while anonymous read is configured but serves nothing right now */
         get: operations["status"];
         put?: never;
         post?: never;
@@ -1279,6 +1279,8 @@ export interface components {
             path?: string;
         };
         Status: {
+            /** @description the answer is the anonymous read snapshot (a request without a session while anonymous read is served): the default branch, read-only, nothing uncommitted or unpushed, no workspace; false for every session's answer. A client that holds a session and gets true has lost it: its cookie no longer authenticates */
+            anonymous?: boolean;
             /** @description the branch, or the tag, the session looks at */
             branch?: string;
             defaultBranch?: string;

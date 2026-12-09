@@ -42,6 +42,27 @@ describe("SearchDialog", () => {
     expect(screen.queryByText("0 hits")).not.toBeInTheDocument();
   });
 
+  it("words the server's search limit (ANR-C4)", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("/api/search", () =>
+        HttpResponse.json(
+          { status: 429, detail: "slow down", code: "RATE_LIMITED" },
+          { status: 429, headers: { "content-type": "application/problem+json" } },
+        ),
+      ),
+    );
+    renderWithProviders(<SearchDialog opened onClose={vi.fn()} onOpen={vi.fn()} />);
+    await user.type(screen.getByLabelText("Search text"), "CG0270");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    expect(
+      await screen.findByText(
+        "Too many searches from this address in the last minute. Wait a minute, or log in.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("slow down")).not.toBeInTheDocument();
+  });
+
   it("marks a truncated result", async () => {
     const user = userEvent.setup();
     server.use(

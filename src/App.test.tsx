@@ -3,6 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "./test/renderWithProviders";
 import { fake } from "./test/handlers";
+import { anonymousView, sessionEviction } from "./api/client";
 import App, { requestOrder, SEEDING_POLL_MS, storeSeeding } from "./App";
 
 describe("App", () => {
@@ -29,6 +30,81 @@ describe("App", () => {
     renderWithProviders(<App />);
     expect(await screen.findByRole("button", { name: "branch" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByLabelText("family CDISC")).toBeInTheDocument());
+  });
+
+  describe("anonymous read (PLAN-feature-rule-editor-anonymous-read-ui.md)", () => {
+    it("lands a visitor without a session in the read-only editor of the default branch (ANR-Q1)", async () => {
+      fake.sessionOpen = false;
+      fake.anonymousRead = true;
+      renderWithProviders(<App />);
+      await waitFor(() =>
+        expect(screen.getByLabelText("mode")).toHaveTextContent("anonymous · read-only · main"),
+      );
+      expect(screen.queryByRole("form", { name: "login" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "branch" })).toBeDisabled();
+      expect(await screen.findByLabelText("family CDISC")).toBeInTheDocument();
+      expect(anonymousView()).toBe(true);
+    });
+
+    it("with anonymous read configured but off at load, the login page stays the landing page", async () => {
+      fake.sessionOpen = false;
+      fake.anonymousRead = true;
+      fake.anonymousOff = true;
+      renderWithProviders(<App />);
+      expect(await screen.findByRole("form", { name: "login" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("mode")).not.toBeInTheDocument();
+      expect(anonymousView()).toBe(false);
+    });
+
+    it("a SESSION_EVICTED landing cookie does not title the first login (ANR-C6)", async () => {
+      const user = userEvent.setup();
+      fake.sessionOpen = false;
+      fake.anonymousRead = true;
+      fake.evictedCookie = true;
+      renderWithProviders(<App />);
+      await waitFor(() =>
+        expect(screen.getByLabelText("mode")).toHaveTextContent("anonymous · read-only"),
+      );
+      // the stale cookie's eviction was answered to the gate's session read, and forgotten
+      expect(fake.evictedCookie).toBe(false);
+      expect(sessionEviction()).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Log in" }));
+      expect(await screen.findByRole("dialog", { name: "Log in" })).toBeInTheDocument();
+      expect(screen.getByText(/^You are not logged in\./)).toBeInTheDocument();
+      expect(screen.queryByText(/session limit/)).not.toBeInTheDocument();
+    });
+
+    it("logout with anonymous read on re-reads the info and lands on the anonymous view", async () => {
+      const user = userEvent.setup();
+      fake.anonymousRead = true;
+      renderWithProviders(<App />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/x"),
+      );
+      expect(fake.infoReads).toBe(1);
+      await user.click(screen.getByRole("button", { name: "Log out" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("mode")).toHaveTextContent("anonymous · read-only · main"),
+      );
+      expect(fake.infoReads).toBe(2);
+      expect(fake.sessionOpen).toBe(false);
+      expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
+      expect(screen.queryByRole("form", { name: "login" })).not.toBeInTheDocument();
+    });
+
+    it("logout after anonymous read went off lands on the login page", async () => {
+      const user = userEvent.setup();
+      fake.anonymousRead = true;
+      renderWithProviders(<App />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/x"),
+      );
+      fake.anonymousOff = true;
+      await user.click(screen.getByRole("button", { name: "Log out" }));
+      expect(await screen.findByRole("form", { name: "login" })).toBeInTheDocument();
+      expect(fake.infoReads).toBe(2);
+    });
   });
 
   describe("while the server seeds its metadata store", () => {

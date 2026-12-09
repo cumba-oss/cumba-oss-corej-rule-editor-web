@@ -45,7 +45,7 @@ function renderShell(
   return renderWithProviders(
     <EditorShell
       info={serviceInfo}
-      session={{ ...fake.user, mode }}
+      viewer={{ kind: "session", session: { ...fake.user, mode } }}
       onSession={vi.fn()}
       onLoggedOut={vi.fn()}
     />,
@@ -204,25 +204,36 @@ describe("EditorShell — run (§5.7) and take actual as expected (§5.6)", () =
     expect(screen.getByRole("region", { name: "report JSON" })).toHaveTextContent('"json-2"');
   });
 
-  it("reports RUN_BUSY / RATE_LIMITED plainly", async () => {
+  it("words the server's run limits for the run, anything else as answered (ANR-C4)", async () => {
     const user = userEvent.setup();
     renderShell();
     await openRule(user);
     await scenarioRow("CDISC-CG0270-invalid-AE.cdt");
+    const busy =
+      "Every run slot of the server is busy, and its queue is full. Try the run again in a moment.";
     fake.engine.nextRunProblem = { status: 503, code: "RUN_BUSY" };
     fireEvent.keyDown(window, { key: "F5" });
-    expect(await screen.findByText("another run is in progress (RUN_BUSY)")).toBeInTheDocument();
+    expect(await screen.findByText(busy)).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Results" }));
     const resultsAlert = () =>
       screen.getAllByRole("alert").find((a) => a.textContent?.startsWith("Run failed:"));
-    expect(resultsAlert()).toHaveTextContent("Run failed: another run is in progress (RUN_BUSY)");
+    expect(resultsAlert()).toHaveTextContent(`Run failed: ${busy}`);
     fake.engine.nextRunProblem = { status: 429, code: "RATE_LIMITED" };
     fireEvent.keyDown(window, { key: "F5" });
-    await waitFor(() => expect(resultsAlert()).toHaveTextContent("RATE_LIMITED"));
+    await waitFor(() =>
+      expect(resultsAlert()).toHaveTextContent(
+        "Run failed: Too many runs and exports from this address in the last minute. Wait a minute, or log in.",
+      ),
+    );
     // the REST fold's codes: one run per user (409), a workspace held by another request (503)
     fake.engine.nextRunProblem = { status: 409, code: "RUN_IN_PROGRESS" };
     fireEvent.keyDown(window, { key: "F5" });
-    await waitFor(() => expect(resultsAlert()).toHaveTextContent("(RUN_IN_PROGRESS)"));
+    await waitFor(() =>
+      expect(resultsAlert()).toHaveTextContent(
+        "Run failed: A run or an export of yours is still in progress. Wait for it to finish, then run.",
+      ),
+    );
+    // not a limit: the server's own detail and code
     fake.engine.nextRunProblem = { status: 503, code: "WORKSPACE_BUSY" };
     fireEvent.keyDown(window, { key: "F5" });
     await waitFor(() => expect(resultsAlert()).toHaveTextContent("(WORKSPACE_BUSY)"));
@@ -391,7 +402,7 @@ describe("EditorShell — engine-version banner (O13) and the store notice", () 
     view.rerender(
       <EditorShell
         info={info()}
-        session={{ ...fake.user, mode: "EDIT" }}
+        viewer={{ kind: "session", session: { ...fake.user, mode: "EDIT" } }}
         onSession={vi.fn()}
         onLoggedOut={vi.fn()}
       />,

@@ -29,7 +29,7 @@ function renderShell(mode: SessionInfoT["mode"] = "EDIT") {
         service: "s",
         repository: { url: "u", owner: "cumba", name: "rules", forge: "gitea" },
       }}
-      session={session(mode)}
+      viewer={{ kind: "session", session: session(mode) }}
       onSession={onSession}
       onLoggedOut={onLoggedOut}
     />,

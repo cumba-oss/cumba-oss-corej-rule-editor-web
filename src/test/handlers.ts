@@ -27,6 +27,23 @@ export class FakeWorkspace {
   csrfToken = "csrf-1";
   /** Whether a session exists (GET /api/session answers 200 or 401). */
   sessionOpen = true;
+  /**
+   * Anonymous read is configured (`editor.anonymous.enabled`, PLAN-feature-rule-editor-anonymous-read-ui.md):
+   * without a session the reader endpoints serve the default branch's snapshot, read-only.
+   */
+  anonymousRead = false;
+  /**
+   * Configured, but no longer available (the probe found the repository not public): the reader
+   * endpoints answer `401 ANONYMOUS_READ_OFF` to a request without a session (ANR-C8), and
+   * `/api/info` says `anonymousRead: false`.
+   */
+  anonymousOff = false;
+  /** The snapshot's commit the anonymous view shows; its branch is the default branch. */
+  anonymousHead = "0000main";
+  /** The next `GET /api/session` answers `401 SESSION_EVICTED`, once (a stale cookie at landing). */
+  evictedCookie = false;
+  /** How often `/api/info` was read. */
+  infoReads = 0;
   mode: SessionInfoT["mode"] = "EDIT";
   user: SessionInfoT = {
     id: 7,
@@ -187,6 +204,11 @@ export class FakeWorkspace {
     this.exportReport = null;
     this.csrfToken = "csrf-1";
     this.sessionOpen = true;
+    this.anonymousRead = false;
+    this.anonymousOff = false;
+    this.anonymousHead = "0000main";
+    this.evictedCookie = false;
+    this.infoReads = 0;
     this.mode = "EDIT";
     this.user = { ...this.user, mode: "EDIT" };
     this.branch = "feature/x";
@@ -278,12 +300,36 @@ export class FakeWorkspace {
     return { ...this.user, mode: this.mode, notice: this.notice ?? undefined };
   }
 
+  /** Whether a request may read: a session, or anonymous read while it is available. */
+  reader(): boolean {
+    return this.sessionOpen || (this.anonymousRead && !this.anonymousOff);
+  }
+
+  /**
+   * The 401 of a reader endpoint without a reader: `ANONYMOUS_READ_OFF` while anonymous read is
+   * configured but off, else `UNAUTHENTICATED` (rest `SecurityConfig.unauthenticated`).
+   */
+  noReader(): Response {
+    return this.anonymousRead && this.anonymousOff
+      ? this.problem(
+          401,
+          "ANONYMOUS_READ_OFF",
+          "this instance serves no anonymous reading right now; log in first: POST /api/session/login",
+        )
+      : this.problem(401, "UNAUTHENTICATED", "log in first");
+  }
+
+  /** What a request looks at: the session's branch, or anonymously the snapshot of the default branch. */
+  view(): { branch: string; head: string; anonymous: boolean } {
+    return this.sessionOpen
+      ? { branch: this.branch, head: this.head, anonymous: false }
+      : { branch: this.defaultBranch, head: this.anonymousHead, anonymous: true };
+  }
+
   explorer(): ExplorerTreeT {
     const families = new Map<string, ExplorerTreeT["families"]>();
     const tree: ExplorerTreeT = {
-      branch: this.branch,
-      head: this.head,
-      anonymous: false,
+      ...this.view(),
       families: [],
       languageLevel: this.engine.branchLanguageLevel ?? undefined,
     };
@@ -348,8 +394,9 @@ export class FakeWorkspace {
     const authed = () => this.sessionOpen;
 
     return [
-      http.get("/api/info", () =>
-        HttpResponse.json({
+      http.get("/api/info", () => {
+        this.infoReads += 1;
+        return HttpResponse.json({
           service: "corej-rule-editor-rest",
           version: "0.1.0-SNAPSHOT",
           commit: "abc",
@@ -359,10 +406,10 @@ export class FakeWorkspace {
             name: "cumba-corej-rules",
             forge: "gitea",
           },
-          anonymousRead: false,
+          anonymousRead: this.anonymousRead && !this.anonymousOff,
           engine: this.engine.info,
-        }),
-      ),
+        });
+      }),
       http.get("/api/session/csrf", () =>
         HttpResponse.json({
           headerName: this.csrfHeader,
@@ -370,11 +417,18 @@ export class FakeWorkspace {
           token: this.csrfToken,
         }),
       ),
-      http.get("/api/session", () =>
-        authed()
+      http.get("/api/session", () => {
+        if (this.evictedCookie) {
+          this.evictedCookie = false;
+          return this.problem(401, "SESSION_EVICTED", "ended", {
+            mode: "EDIT",
+            reason: "USER_LIMIT",
+          });
+        }
+        return authed()
           ? HttpResponse.json(this.session())
-          : this.problem(401, "UNAUTHENTICATED", "log in first"),
-      ),
+          : this.problem(401, "UNAUTHENTICATED", "log in first");
+      }),
       http.post("/api/session/login", async ({ request }) => {
         const body = (await record(request)) as { login: string; token: string };
         if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
@@ -401,10 +455,32 @@ export class FakeWorkspace {
         return new HttpResponse(null, { status: 204 });
       }),
       http.get("/api/status", () => {
-        if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (!this.reader()) return this.noReader();
         const answer = this.onStatus?.();
         if (answer) return answer;
+        if (!authed()) {
+          // the snapshot's view (rest RepositoryController, ANR-C7): never writable
+          return HttpResponse.json({
+            branch: this.defaultBranch,
+            head: this.anonymousHead,
+            defaultBranch: this.defaultBranch,
+            readOnly: true,
+            refKind: "BRANCH",
+            workspace: false,
+            anonymous: true,
+            uncommitted: [],
+            ignored: [],
+            unpushed: {
+              unpushed: false,
+              hasTrackingRef: true,
+              aheadCount: 0,
+              behindCount: 0,
+              commits: [],
+            },
+          });
+        }
         return HttpResponse.json({
+          anonymous: false,
           branch: this.branch,
           head: this.head,
           defaultBranch: this.defaultBranch,
@@ -598,7 +674,7 @@ export class FakeWorkspace {
         });
       }),
       http.get("/api/files", ({ request }) => {
-        if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (!this.reader()) return this.noReader();
         const path = new URL(request.url).searchParams.get("path") ?? "";
         const prefix = `${path}/`;
         const entries = [...this.files.keys()]
@@ -615,7 +691,8 @@ export class FakeWorkspace {
           );
         if (entries.length === 0)
           return this.problem(404, "NOT_FOUND", `no directory ${path}`, { path });
-        return HttpResponse.json({ path, entries, branch: this.branch, head: this.head });
+        const { branch, head } = this.view();
+        return HttpResponse.json({ path, entries, branch, head });
       }),
       http.get("/api/templates/rule", ({ request }) => {
         if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
@@ -670,17 +747,12 @@ export class FakeWorkspace {
         return HttpResponse.json({ text: removed > 0 ? kept.join("\n") : text, removed });
       }),
       http.get("/api/files/content", ({ request }) => {
-        if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (!this.reader()) return this.noReader();
         const path = new URL(request.url).searchParams.get("path") ?? "";
         const f = this.files.get(path);
         if (!f) return this.problem(404, "NOT_FOUND", `no file ${path}`, { path });
-        return HttpResponse.json({
-          path,
-          content: f.content,
-          blob: f.blob,
-          branch: this.branch,
-          head: this.head,
-        });
+        const { branch, head } = this.view();
+        return HttpResponse.json({ path, content: f.content, blob: f.blob, branch, head });
       }),
       http.put("/api/files/content", async ({ request }) => {
         const body = (await record(request)) as {
@@ -726,12 +798,12 @@ export class FakeWorkspace {
         return HttpResponse.json({ path: body.path, blob, branch: this.branch, head: this.head });
       }),
       http.get("/api/explorer", () => {
-        if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (!this.reader()) return this.noReader();
         this.explorerReads += 1;
         return HttpResponse.json(this.explorer());
       }),
       http.get("/api/search", ({ request }) => {
-        if (!authed()) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (!this.reader()) return this.noReader();
         const params = new URL(request.url).searchParams;
         this.searches.push(Object.fromEntries(params.entries()));
         const q = (params.get("q") ?? "").toLowerCase();
@@ -751,9 +823,10 @@ export class FakeWorkspace {
               snippets: [{ file: "check", line: line + 1, text: f.content.split("\n")[line] }],
             };
           });
+        const { branch, head } = this.view();
         return HttpResponse.json({
-          branch: this.branch,
-          head: this.head,
+          branch,
+          head,
           query: q,
           hits,
           total: hits.length,
@@ -780,13 +853,14 @@ export class FakeWorkspace {
   ): HttpHandler[] {
     return [
       http.get("/api/packages", () => {
-        if (!this.sessionOpen) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (!this.reader()) return this.noReader();
         this.packageReads += 1;
         const p = this.takePackagesProblem();
         if (p) return p;
+        const { branch, head } = this.view();
         return HttpResponse.json({
-          branch: this.branch,
-          head: this.head,
+          branch,
+          head,
           families: this.packageFamilies,
           packages: this.packages,
           standardsBlob: this.standardsBlob ?? undefined,
@@ -892,7 +966,7 @@ export class FakeWorkspace {
           includeDraft?: boolean;
         };
         if (!csrfOk(request)) return this.problem(403, "CSRF", "missing or invalid CSRF token");
-        if (!this.sessionOpen) return this.problem(401, "UNAUTHENTICATED", "log in first");
+        if (!this.reader()) return this.noReader();
         this.exports.push({ packages: body.packages ?? [], includeDraft: !!body.includeDraft });
         const p = this.takePackagesProblem();
         if (p) return p;

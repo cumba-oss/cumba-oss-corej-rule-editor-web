@@ -430,6 +430,78 @@ describe("ReauthDialog", () => {
   });
 });
 
+describe("ReauthDialog — the anonymous view's login (PLAN-feature-rule-editor-anonymous-read-ui.md)", () => {
+  const evicted = {
+    status: 401,
+    code: "SESSION_EVICTED",
+    detail: "d",
+    extra: { mode: "EDIT", reason: "USER_LIMIT" },
+  };
+
+  it("a first login says what a login gives, never that a session ended — whatever the reason (ANR-C6)", async () => {
+    const user = userEvent.setup();
+    const onLoggedIn = vi.fn();
+    renderWithProviders(
+      <ReauthDialog
+        opened
+        loginName=""
+        reason={evicted}
+        purpose="login"
+        onLoggedIn={onLoggedIn}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("dialog", { name: "Log in" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "You are not logged in. Log in with a personal access token to save, commit or switch branches. Your open tabs and unsaved edits are kept.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/session limit|Session expired|session ended/i)).toBeNull();
+    // nothing to retry: the button says what it does
+    expect(screen.queryByRole("button", { name: "Log in and retry" })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Login name"), "alice");
+    await user.type(screen.getByLabelText("Personal access token"), "tok");
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await waitFor(() => expect(onLoggedIn).toHaveBeenCalled());
+  });
+
+  it("words a refused save and anonymous read going off; a re-login stays the default", () => {
+    expect(reauthText(evicted, "save")).toEqual({
+      title: "Log in to save",
+      text: "Saving needs a login. Your edits are kept — log in and the save is retried; the default branch is read-only, so it may ask for a branch of your own first.",
+    });
+    expect(reauthText(evicted, "modeOff")).toEqual({
+      title: "Log in",
+      text: "This instance no longer serves anonymous reading. Log in to continue. Your open tabs and unsaved edits are kept.",
+    });
+    expect(reauthText(evicted, "relogin").title).toBe("Session ended by the session limit");
+    expect(reauthText(evicted).title).toBe("Session ended by the session limit");
+  });
+
+  it("a refused save retries after the login; anonymous read going off does not", () => {
+    const { unmount } = renderWithProviders(
+      <ReauthDialog opened loginName="" purpose="save" onLoggedIn={vi.fn()} onCancel={vi.fn()} />,
+    );
+    expect(screen.getByRole("dialog", { name: "Log in to save" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log in and retry" })).toBeInTheDocument();
+    unmount();
+    renderWithProviders(
+      <ReauthDialog
+        opened
+        loginName=""
+        purpose="modeOff"
+        onLoggedIn={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText(/^This instance no longer serves anonymous reading\. Log in to continue\./),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
+  });
+});
+
 describe("CloseDirtyTabDialog", () => {
   it("names the tab and offers discard or keep", async () => {
     const user = userEvent.setup();

@@ -1,4 +1,4 @@
-import type { ProblemError } from "../api/client";
+import { anonymousView, type ProblemError } from "../api/client";
 import type { PackageProblemT } from "../api/types";
 
 /** Why an export's worker stopped (`503 EXPORT_ABORTED`'s `reason`), in the user's words. */
@@ -9,12 +9,48 @@ const ABORT_REASONS: Record<string, string> = {
   INTERRUPTED: "the server stopped it (it is shutting down or restarting). Try again shortly.",
 };
 
+/** The actions the server's run limits apply to (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-C4). */
+export type LimitedAction = "search" | "run" | "export";
+
+const LIMITED: Record<LimitedAction, { again: string; then: string; counted: string }> = {
+  search: { again: "Try the search again", then: "search", counted: "searches" },
+  run: { again: "Try the run again", then: "run", counted: "runs and exports" },
+  export: { again: "Try the export again", then: "export", counted: "runs and exports" },
+};
+
+/**
+ * A limit problem of the server — `429 RATE_LIMITED`, `503 RUN_BUSY`, `409 RUN_IN_PROGRESS` —
+ * worded for the action that hit it, or `null` for any other problem (ANR-C4: one helper for the
+ * search, the run and the export; ANR-F7 names the limits).
+ */
+export function limitProblemText(problem: ProblemError, action: LimitedAction): string | null {
+  const words = LIMITED[action];
+  switch (problem.code) {
+    case "RUN_BUSY":
+      return `Every run slot of the server is busy, and its queue is full. ${words.again} in a moment.`;
+    case "RUN_IN_PROGRESS":
+      return `A run or an export of yours is still in progress. Wait for it to finish, then ${words.then}.`;
+    case "RATE_LIMITED":
+      return `Too many ${words.counted} from this address in the last minute. Wait a minute, or log in.`;
+    default:
+      return null;
+  }
+}
+
+/** Anonymous read went off while the visitor read (`401 ANONYMOUS_READ_OFF`, ANR-C2). */
+export const ANONYMOUS_READ_OFF_TEXT =
+  "This instance no longer serves anonymous reading. Log in to continue.";
+
 /**
  * A packages request's problem worded by its `code` (PLAN-feature-rule-editor-packaging P4):
  * what happened and what to do. An unknown code falls back to the server's own detail, with the
- * code beside it so a report can name it.
+ * code beside it so a report can name it. A visitor of the anonymous view (`anonymous`, by
+ * default the view the client shows) never had a session, so a `401` is worded as a login to
+ * make, never as a session that ended (ANR-C2).
  */
-export function packageProblemText(problem: ProblemError): string {
+export function packageProblemText(problem: ProblemError, anonymous = anonymousView()): string {
+  const limited = limitProblemText(problem, "export");
+  if (limited !== null) return limited;
   switch (problem.code) {
     case "STALE":
       return "The branch or rules-src/package-standards.json changed since the list was read. It was reloaded: review the affected packages again, then save.";
@@ -35,19 +71,17 @@ export function packageProblemText(problem: ProblemError): string {
       return `${problem.detail} Nothing was written.`;
     case "WORKSPACE_BUSY":
       return "The workspace is busy with another request. Try again in a moment.";
-    case "RUN_BUSY":
-      return "Every run slot of the server is busy, and its queue is full. Try the export again in a moment.";
-    case "RUN_IN_PROGRESS":
-      return "A run or an export of yours is still in progress. Wait for it to finish, then export.";
-    case "RATE_LIMITED":
-      return "Too many runs and exports from this address in the last minute. Wait a minute, or log in.";
     case "EXPORT_ABORTED": {
       const reason = typeof problem.extra.reason === "string" ? problem.extra.reason : "";
       return `The export did not finish: ${ABORT_REASONS[reason] ?? `${problem.detail} (${reason || "no reason given"}).`}`;
     }
+    case "ANONYMOUS_READ_OFF":
+      return anonymous ? ANONYMOUS_READ_OFF_TEXT : "Your session ended. Log in again.";
     case "UNAUTHENTICATED":
     case "SESSION_EVICTED":
-      return "Your session ended. Log in again.";
+      return anonymous
+        ? "This needs a login. Log in to continue."
+        : "Your session ended. Log in again.";
     case "NETWORK":
       return `The server could not be reached: ${problem.detail}`;
     default:

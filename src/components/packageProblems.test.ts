@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ProblemError } from "../api/client";
+import { setAnonymousView } from "../api/client";
 import {
+  ANONYMOUS_READ_OFF_TEXT,
+  limitProblemText,
   packageProblemsOf,
   packageProblemText,
   problemHint,
@@ -46,6 +49,69 @@ describe("packageProblemText", () => {
     expect(aborted("INTERRUPTED")).toMatch(/shutting down/);
     expect(aborted("ODD")).toBe("The export did not finish: stopped (ODD).");
     expect(aborted()).toBe("The export did not finish: stopped (no reason given).");
+  });
+});
+
+describe("packageProblemText for a visitor of the anonymous view (ANR-C2)", () => {
+  it("never says a session ended to a visitor who never had one", () => {
+    expect(packageProblemText(problem("UNAUTHENTICATED"), true)).toBe(
+      "This needs a login. Log in to continue.",
+    );
+    expect(packageProblemText(problem("SESSION_EVICTED"), true)).toBe(
+      "This needs a login. Log in to continue.",
+    );
+    expect(packageProblemText(problem("ANONYMOUS_READ_OFF"), true)).toBe(ANONYMOUS_READ_OFF_TEXT);
+    expect(ANONYMOUS_READ_OFF_TEXT).toBe(
+      "This instance no longer serves anonymous reading. Log in to continue.",
+    );
+  });
+
+  it("in a session view ANONYMOUS_READ_OFF is a session that ended (an expired cookie)", () => {
+    expect(packageProblemText(problem("ANONYMOUS_READ_OFF"), false)).toBe(
+      "Your session ended. Log in again.",
+    );
+    expect(packageProblemText(problem("UNAUTHENTICATED"), false)).toBe(
+      "Your session ended. Log in again.",
+    );
+  });
+
+  it("takes the view the client shows when none is given", () => {
+    setAnonymousView(true);
+    expect(packageProblemText(problem("UNAUTHENTICATED"))).toMatch(/^This needs a login/);
+    setAnonymousView(false);
+    expect(packageProblemText(problem("UNAUTHENTICATED"))).toMatch(/^Your session ended/);
+  });
+});
+
+describe("limitProblemText (ANR-C4)", () => {
+  it("words each limit for the action that hit it; the export keeps its texts", () => {
+    expect(limitProblemText(problem("RATE_LIMITED"), "search")).toBe(
+      "Too many searches from this address in the last minute. Wait a minute, or log in.",
+    );
+    expect(limitProblemText(problem("RATE_LIMITED"), "run")).toBe(
+      "Too many runs and exports from this address in the last minute. Wait a minute, or log in.",
+    );
+    expect(limitProblemText(problem("RUN_BUSY"), "run")).toBe(
+      "Every run slot of the server is busy, and its queue is full. Try the run again in a moment.",
+    );
+    expect(limitProblemText(problem("RUN_IN_PROGRESS"), "run")).toBe(
+      "A run or an export of yours is still in progress. Wait for it to finish, then run.",
+    );
+    // the export's own wording, unchanged by the extraction
+    expect(packageProblemText(problem("RUN_BUSY"))).toBe(
+      "Every run slot of the server is busy, and its queue is full. Try the export again in a moment.",
+    );
+    expect(packageProblemText(problem("RUN_IN_PROGRESS"))).toBe(
+      "A run or an export of yours is still in progress. Wait for it to finish, then export.",
+    );
+    expect(packageProblemText(problem("RATE_LIMITED"))).toBe(
+      "Too many runs and exports from this address in the last minute. Wait a minute, or log in.",
+    );
+  });
+
+  it("is null for any other problem", () => {
+    expect(limitProblemText(problem("STALE"), "run")).toBeNull();
+    expect(limitProblemText(problem("UNAUTHENTICATED"), "search")).toBeNull();
   });
 });
 
