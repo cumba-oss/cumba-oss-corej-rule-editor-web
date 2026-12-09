@@ -17,8 +17,10 @@ export default defineConfig({
   // brandPlugin: dist/brands/** + dist/brand/ (= neutral), /brand/ served from brands/$BRAND in dev
   // and preview, an unknown BRAND refused at start-up (scripts/vite-brand-plugin.ts).
   plugins: [react(), brandPlugin()],
-  // The rest half (cumba-oss-corej-rule-editor-rest) listens on 8081 by default.
-  server: { proxy: { "/api": "http://localhost:8081" } },
+  // The rest half (cumba-oss-corej-rule-editor-rest) listens on 8081 by default. changeOrigin stays
+  // false: Vite's string shorthand sets it true, which rewrites Host while the browser's Origin
+  // stays, and the rest app then refuses every POST/PUT as "Invalid CORS request".
+  server: { proxy: { "/api": { target: "http://localhost:8081", changeOrigin: false } } },
   build: {
     // Split the heavy, rarely-changing vendor libraries into their own chunks so the app bundle
     // stays well under the 500 kB warning and these large deps cache independently across releases.

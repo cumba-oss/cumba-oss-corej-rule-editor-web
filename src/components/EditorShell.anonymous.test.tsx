@@ -6,6 +6,7 @@ import { http, HttpResponse } from "msw";
 import { renderWithProviders } from "../test/renderWithProviders";
 import { fake } from "../test/handlers";
 import { server } from "../test/server";
+import { anonymousView } from "../api/client";
 import App from "../App";
 import { EditorShell } from "./EditorShell";
 
@@ -449,5 +450,305 @@ describe("the snapshot moving on (ANR-C3)", () => {
     await renderAnonymous();
     await user.hover(screen.getByRole("button", { name: "branch" }).parentElement!);
     expect((await screen.findAllByText(ANONYMOUS_TOOLTIP)).length).toBeGreaterThan(0);
+  });
+});
+
+describe("review RV-ANR-CR fixes (web R1–R5, rest M1)", () => {
+  it("a session the server evicted, answered anonymously: the dialog names the session limit (M1)", async () => {
+    const user = userEvent.setup();
+    const { container } = renderSessionShell();
+    await openRule(user);
+    editBuffer(container, "# evicted\n");
+    // the server evicted the session: its cookie gets the snapshot from /api/status, and
+    // GET /api/session answers SESSION_EVICTED once (the tombstone)
+    fake.sessionOpen = false;
+    fake.anonymousRead = true;
+    fake.evictedCookie = true;
+    await saveActive(user);
+    expect(
+      await screen.findByRole("dialog", { name: "Session ended by the session limit" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/more sessions than one user may hold/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Session expired" })).not.toBeInTheDocument();
+    expect(fake.evictedCookie).toBe(false);
+    expect(puts()).toHaveLength(0);
+  });
+
+  it("a refused login from the anonymous view is its form's: no notification (R1)", async () => {
+    const user = userEvent.setup();
+    anonymousVisitor();
+    await renderAnonymous();
+    fake.loginAnswer = "FORGE_REFUSED";
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await screen.findByRole("dialog", { name: "Log in" });
+    await logIn(user, "Log in");
+    expect(
+      await screen.findByText("The forge refused the token, or it cannot read the repository."),
+    ).toBeInTheDocument();
+    await settle();
+    expect(screen.queryByText("Not available without a login")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Log in" })).toBeInTheDocument();
+  });
+
+  it("UNAUTHENTICATED on the anonymous status (the mode no longer configured) is the mode off (R1)", async () => {
+    const user = userEvent.setup();
+    anonymousVisitor();
+    await renderAnonymous();
+    fake.anonymousRead = false; // a restart without anonymous read: every read answers 401
+    fireEvent.focus(window);
+    const dialog = await screen.findByRole("dialog", { name: "Log in" });
+    expect(
+      within(dialog).getByText(/^This instance no longer serves anonymous reading\./),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(await screen.findByLabelText("anonymous read off")).toBeInTheDocument();
+    await settle();
+    expect(screen.queryByText("Not available without a login")).not.toBeInTheDocument();
+  });
+
+  it("a session's answer in the anonymous view adopts the session (another tab logged in, R2)", async () => {
+    anonymousVisitor();
+    fake.branch = "feature/x";
+    await renderAnonymous();
+    fake.sessionOpen = true; // another tab logged in: the cookie carries the session now
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByLabelText("mode")).toHaveTextContent("edit"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/x"),
+    );
+    expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
+    await waitFor(() => expect(fake.explorerReads).toBe(2));
+    expect(screen.queryByText("Not available without a login")).not.toBeInTheDocument();
+    expect(screen.queryByText(/The default branch moved on/)).not.toBeInTheDocument();
+  });
+
+  it("a session's answer without a session behind it is dropped, never shown (R2)", async () => {
+    anonymousVisitor();
+    await renderAnonymous();
+    server.use(
+      http.get(
+        "/api/status",
+        () =>
+          HttpResponse.json({
+            anonymous: false,
+            branch: "feature/x",
+            head: "aaaa111",
+            defaultBranch: "main",
+            readOnly: false,
+            refKind: "BRANCH",
+            workspace: true,
+            uncommitted: [],
+            ignored: [],
+          }),
+        { once: true },
+      ),
+    );
+    fireEvent.focus(window);
+    await settle();
+    expect(screen.getByLabelText("mode")).toHaveTextContent("anonymous · read-only · main");
+    expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("main");
+    expect(screen.queryByText(/The default branch moved on/)).not.toBeInTheDocument();
+    // the session probe's 401 is the expected "none", not an SPA defect
+    expect(screen.queryByText("Not available without a login")).not.toBeInTheDocument();
+  });
+
+  it("a file read from another head opens no tab when the status finds the session lost (R4)", async () => {
+    const user = userEvent.setup();
+    renderSessionShell();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/x"),
+    );
+    fake.sessionOpen = false;
+    fake.anonymousRead = true; // the snapshot answers the read: another head than the view's
+    await user.click(await screen.findByLabelText("family CDISC"));
+    await user.click(screen.getByLabelText("rule CDISC-CG0270"));
+    expect(await screen.findByRole("dialog", { name: "Session expired" })).toBeInTheDocument();
+    await settle();
+    expect(screen.queryByRole("tab", { name: "CDISC-CG0270.yaml" })).not.toBeInTheDocument();
+  });
+
+  it("a session viewer's search answered for another branch shows no hits (R4)", async () => {
+    const user = userEvent.setup();
+    renderSessionShell();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/x"),
+    );
+    fake.sessionOpen = false;
+    fake.anonymousRead = true; // the snapshot answers the search: the default branch's
+    await user.click(screen.getByLabelText("Search rules"));
+    const search = await screen.findByRole("dialog", { name: "Search rules" });
+    await user.type(within(search).getByLabelText("Search text"), "CG0270");
+    await user.click(within(search).getByRole("button", { name: "Search" }));
+    expect(await screen.findByRole("dialog", { name: "Session expired" })).toBeInTheDocument();
+    expect(
+      await within(search).findByText("The view changed while searching — search again."),
+    ).toBeInTheDocument();
+    expect(within(search).queryByText("CDISC-CG0270")).not.toBeInTheDocument();
+  });
+
+  it("a good status read clears the mode-off banner; a later loss asks again (R5)", async () => {
+    const user = userEvent.setup();
+    anonymousVisitor();
+    await renderAnonymous();
+    fake.anonymousOff = true;
+    fireEvent.focus(window);
+    await screen.findByRole("dialog", { name: "Log in" });
+    await user.keyboard("{Escape}");
+    expect(await screen.findByLabelText("anonymous read off")).toBeInTheDocument();
+    fake.anonymousOff = false; // the probe found the repository public again (ANR-Q4 (a))
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(screen.queryByLabelText("anonymous read off")).not.toBeInTheDocument(),
+    );
+    fake.anonymousOff = true;
+    fireEvent.focus(window);
+    expect(await screen.findByRole("dialog", { name: "Log in" })).toBeInTheDocument();
+  });
+});
+
+describe("confirmation look RV-ANR-CR-CL (L1–L3)", () => {
+  it("a login of this tab that lands before an adoption probe's answer wins: no remount (L1)", async () => {
+    const user = userEvent.setup();
+    anonymousVisitor();
+    const { container } = await renderAnonymous();
+    await openRule(user);
+    editBuffer(container, "# kept across the race\n");
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((r) => (releaseProbe = r));
+    let probeAnswered = false;
+    let releaseLogin!: () => void;
+    const loginGate = new Promise<void>((r) => (releaseLogin = r));
+    let loginAnswered = false;
+    server.use(
+      // another tab's session shows up in a status read: the adoption probe starts...
+      http.get(
+        "/api/status",
+        () =>
+          HttpResponse.json({
+            anonymous: false,
+            branch: "feature/x",
+            head: "aaaa111",
+            defaultBranch: "main",
+            readOnly: false,
+            refKind: "BRANCH",
+            workspace: true,
+            uncommitted: [],
+            ignored: [],
+          }),
+        { once: true },
+      ),
+      // ...and its GET /api/session answers that (older) session only after this tab's login
+      http.get(
+        "/api/session",
+        async () => {
+          await probeGate;
+          probeAnswered = true;
+          return HttpResponse.json({
+            ...fake.user,
+            id: 99,
+            login: "bob",
+            name: "Bob Other",
+            mode: "EDIT",
+          });
+        },
+        { once: true },
+      ),
+      http.post("/api/session/login", async () => {
+        await loginGate;
+        fake.sessionOpen = true;
+        loginAnswered = true;
+        return HttpResponse.json(fake.session());
+      }),
+    );
+    fireEvent.focus(window);
+    await settle();
+    expect(probeAnswered).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await screen.findByRole("dialog", { name: "Log in" });
+    await logIn(user, "Log in");
+    // inside one act scope React commits nothing: the probe answers between this tab's
+    // onSession and the commit — the window the shell's own viewer ref cannot see
+    await act(async () => {
+      releaseLogin();
+      while (!loginAnswered || anonymousView()) await new Promise((r) => setTimeout(r, 5));
+      releaseProbe();
+      while (!probeAnswered) await new Promise((r) => setTimeout(r, 5));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    await waitFor(() => expect(screen.getByLabelText("mode")).toHaveTextContent("edit"));
+    await settle();
+    expect(screen.getByText("Alice Author")).toBeInTheDocument();
+    expect(screen.queryByText("Bob Other")).not.toBeInTheDocument();
+    expect(screen.getByText("● CDISC-CG0270.yaml")).toBeInTheDocument();
+    expect(view(container).state.doc.toString()).toContain("# kept across the race");
+  });
+
+  it("an adopted session closes the open login dialog (L2)", async () => {
+    const user = userEvent.setup();
+    anonymousVisitor();
+    await renderAnonymous();
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await screen.findByRole("dialog", { name: "Log in" });
+    fake.sessionOpen = true; // another tab logged in
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByLabelText("mode")).toHaveTextContent("edit"));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Log in" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("an adopted session closes the mode-off dialog (L2)", async () => {
+    anonymousVisitor();
+    await renderAnonymous();
+    fake.anonymousOff = true;
+    fireEvent.focus(window);
+    await screen.findByRole("dialog", { name: "Log in" });
+    fake.sessionOpen = true; // logged in elsewhere: the cookie reads as the session
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByLabelText("mode")).toHaveTextContent("edit"));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Log in" })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByLabelText("anonymous read off")).not.toBeInTheDocument();
+  });
+
+  it("an adopted session retries the save that asked for a login, and closes its dialog (L2)", async () => {
+    const user = userEvent.setup();
+    anonymousVisitor();
+    const { container } = await renderAnonymous();
+    await openRule(user);
+    editBuffer(container, "# adopted save\n");
+    await saveActive(user);
+    await screen.findByRole("dialog", { name: "Log in to save" });
+    expect(puts()).toHaveLength(0);
+    fake.sessionOpen = true; // another tab logged in; the session is on its workspace feature/x
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Log in to save" })).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText("Saved — push now?")).toBeInTheDocument();
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0].body).toMatchObject({ path: RULE, branch: "feature/x" });
+    expect(fake.files.get(RULE)!.content).toContain("# adopted save");
+  });
+
+  it("a search answered for another branch shows its hits when the status finds the view there (L3)", async () => {
+    const user = userEvent.setup();
+    renderSessionShell();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/x"),
+    );
+    fake.branch = "main"; // the session moved (another tab switched branch): the search reads main
+    await user.click(screen.getByLabelText("Search rules"));
+    const search = await screen.findByRole("dialog", { name: "Search rules" });
+    await user.type(within(search).getByLabelText("Search text"), "CG0270");
+    await user.click(within(search).getByRole("button", { name: "Search" }));
+    expect(await within(search).findByText("CDISC-CG0270")).toBeInTheDocument();
+    expect(
+      within(search).queryByText("The view changed while searching — search again."),
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("main"),
+    );
   });
 });

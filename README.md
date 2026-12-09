@@ -102,20 +102,33 @@ landing page.
   kept — and then loads the user's own view (their branch or workspace). A save that asked for the
   login is retried with the session; the default branch is never writable, so the first save
   answers `409 DEFAULT_BRANCH` and opens the branch picker — the edits move to the new branch.
-  *Log out* with anonymous read on returns to a fresh anonymous view.
+  *Log out* shows the loader while `/api/info` is re-read; with anonymous read on it returns to a
+  fresh anonymous view. A session that appears behind the anonymous view (another tab logged in:
+  a status or Explorer read answers `anonymous: false`) is adopted after `GET /api/session`
+  confirms it — never shown before. The adoption is a login: an open login dialog closes (a save
+  that asked for it is retried with the session) and the mode-off banner goes; a login of this tab
+  that lands first wins. The landing page shows the anonymous view only when `/api/session`
+  answered `401` (any other problem: the login page).
 - **Anonymous read going off** (the server's probe found the repository no longer public):
   every read answers `401 ANONYMOUS_READ_OFF`; the editor stays, its buffers stay, and the login
   dialog says *"This instance no longer serves anonymous reading. Log in to continue."* — closing
-  it leaves a banner with the same text and a Log in button.
+  it leaves a banner with the same text and a Log in button. A status or Explorer read answering
+  `401 UNAUTHENTICATED` (a restart without the mode) is taken the same way; the login's own `401`
+  stays in its form. The next successful status read removes the banner, and a later loss asks
+  again.
 - **A session that expires while anonymous read is on** is answered by the snapshot, not by a
   `401`: a status or Explorer read of a logged-in view that comes back `anonymous: true` is
-  treated as the session lost — the *Session expired* dialog, the view left as it was.
+  treated as the session lost — the view left as it was, and the login dialog, worded from
+  `GET /api/session` (`401 SESSION_EVICTED` names the session limit, else *Session expired*). A
+  file opened or a search run in that moment (its answer from another head or branch) waits for
+  the status: a lost session opens no tab and shows no hits; a status that finds the view on the
+  search's branch (the session moved there) shows them.
 - **CSRF:** the token of a visitor lives in a pre-login session that ends after 15 minutes idle.
   In the anonymous view (and for the login itself) a `403 CSRF` is retried **once** with a fresh
-  token — the server's CSRF filter rejected the request before it did anything. In a logged-in
-  view a `403 CSRF` means the session timed out: it is never retried (that would quietly continue
-  on the anonymous snapshot); `/api/session` is re-read and a `401` there opens the re-login
-  dialog.
+  token — the server's CSRF filter rejected the request before it did anything; concurrent
+  refusals share one fresh token fetch. In a logged-in view a `403 CSRF` means the session timed
+  out: it is never retried (that would quietly continue on the anonymous snapshot);
+  `/api/session` is re-read and a `401` there opens the re-login dialog.
 
 ## Layout of the code
 

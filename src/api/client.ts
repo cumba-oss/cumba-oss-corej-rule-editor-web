@@ -69,10 +69,16 @@ async function fetchCsrf(): Promise<{ headerName: string; token: string }> {
 
 /** The cached CSRF token, fetched when there is none; a failed fetch is not cached. */
 function csrf(): Promise<{ headerName: string; token: string }> {
-  csrfInfo ??= fetchCsrf().catch((e: unknown) => {
-    csrfInfo = null;
-    throw e;
-  });
+  if (!csrfInfo) {
+    const fetched: Promise<{ headerName: string; token: string }> = fetchCsrf().catch(
+      (e: unknown) => {
+        // only this fetch's own failure is forgotten, never a later fetch that replaced it
+        if (csrfInfo === fetched) csrfInfo = null;
+        throw e;
+      },
+    );
+    csrfInfo = fetched;
+  }
   return csrfInfo;
 }
 
@@ -133,6 +139,13 @@ function sessionExpired(): Response {
 const retryable = new WeakMap<Request, Request>();
 
 /**
+ * The cached token promise each mutating request was sent with: a `403 CSRF` drops the cache only
+ * while it still holds that promise, so concurrent refusals share ONE fresh token fetch instead of
+ * each dropping the token the other just fetched (review RV-ANR-CR web R3).
+ */
+const sentWith = new WeakMap<Request, Promise<{ headerName: string; token: string }>>();
+
+/**
  * Attaches the session's CSRF token to every mutating request, the login included — the server
  * refuses a mutating request without it (`403 CSRF`). The token is fetched lazily and cached
  * until {@link resetCsrf}; a failed fetch is not cached, so the next request retries.
@@ -141,7 +154,8 @@ const retryable = new WeakMap<Request, Request>();
  * so the request applied nothing (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-F6, ANR-C1):
  * - in the anonymous view, and for the login in every view, the token died with the pre-login
  *   session (it lives 15 minutes idle): the token is read afresh and the request re-issued ONCE —
- *   the second answer stands, whatever it is;
+ *   the second answer stands, whatever it is; concurrent refusals share one fresh token (the
+ *   cache is dropped only while it still holds the token the refused request carried);
  * - in a session view any other request's `403 CSRF` means the session timed out (no session, no
  *   token). It is never retried — a retry would quietly turn an expired login into anonymous
  *   answers from the default branch. `/api/session` is re-read: a `401` there turns the answer
@@ -151,7 +165,9 @@ const retryable = new WeakMap<Request, Request>();
 const csrfMiddleware: Middleware = {
   async onRequest({ request }) {
     if (!MUTATING.has(request.method)) return request;
-    const { headerName, token } = await csrf();
+    const cached = csrf();
+    sentWith.set(request, cached);
+    const { headerName, token } = await cached;
     request.headers.set(headerName, token);
     if (anonymous || isLogin(request)) retryable.set(request, request.clone());
     return request;
@@ -159,7 +175,9 @@ const csrfMiddleware: Middleware = {
   async onResponse({ request, response, options }) {
     if (response.status !== 403 || !MUTATING.has(request.method)) return undefined;
     if ((await problemCode(response)) !== "CSRF") return undefined;
-    resetCsrf();
+    // single-flight: a concurrent refusal may have replaced the token already — keep that one
+    if (csrfInfo === sentWith.get(request)) resetCsrf();
+    sentWith.delete(request);
     const pristine = retryable.get(request);
     retryable.delete(request);
     if (pristine) {
@@ -172,6 +190,35 @@ const csrfMiddleware: Middleware = {
   },
 };
 
+/** The request each response answered, for the 401 listeners (see {@link requestOf}). */
+const answered = new WeakMap<Response, Request>();
+
+/**
+ * Records which request a response answered. Registered first, so its `onResponse` runs last
+ * (openapi-fetch runs them in reverse) and sees the response the caller gets — a CSRF retry's
+ * included.
+ */
+const requestMiddleware: Middleware = {
+  onResponse({ request, response }) {
+    answered.set(response, request);
+    return undefined;
+  },
+};
+
+/** What a 401 answered: the request's method and its URL path (`/api/status`). */
+export interface RequestRef {
+  method: string;
+  path: string;
+}
+
+/** The request a response answered; empty when it did not pass the client's middleware. */
+function requestOf(response: Response): RequestRef {
+  const request = answered.get(response);
+  return request
+    ? { method: request.method, path: new URL(request.url).pathname }
+    : { method: "", path: "" };
+}
+
 let client: Client<paths> | undefined;
 
 function getClient(): Client<paths> {
@@ -183,7 +230,7 @@ function getClient(): Client<paths> {
     client = createClient<paths>(
       baseUrl === pageOrigin() ? { baseUrl } : { baseUrl, credentials: "include" },
     );
-    client.use(csrfMiddleware);
+    client.use(requestMiddleware, csrfMiddleware);
   }
   return client;
 }
@@ -250,16 +297,20 @@ export function forgetSessionEviction(): void {
   lastEviction = null;
 }
 
+/** A listener of the `401`s calls answer: the problem, and the request it answered. */
+export type UnauthorizedListener = (problem: ProblemError, request: RequestRef) => void;
+
 /** Listeners of every `401` a call answers (ANR-C2: one entry point; the shell decides). */
-const unauthorizedListeners = new Set<(problem: ProblemError) => void>();
+const unauthorizedListeners = new Set<UnauthorizedListener>();
 
 /**
  * Subscribe to every `401` any {@link call} answers — the one place the editor shell hears that a
  * request needed a session (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-C2). The callers
- * keep their own messages; the listener runs before the caller sees the problem. Returns the
- * unsubscribe function.
+ * keep their own messages; the listener runs before the caller sees the problem, and is told which
+ * request it answered (the login's own `401` is its form's business, review RV-ANR-CR web R1).
+ * Returns the unsubscribe function.
  */
-export function onUnauthorized(listener: (problem: ProblemError) => void): () => void {
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
   unauthorizedListeners.add(listener);
   return () => {
     unauthorizedListeners.delete(listener);
@@ -280,7 +331,8 @@ export async function call<T>(
       const problem = toProblem(error, response);
       if (problem.status === 401) {
         if (problem.code === "SESSION_EVICTED") lastEviction = problem;
-        for (const listener of [...unauthorizedListeners]) listener(problem);
+        const answeredBy = requestOf(response);
+        for (const listener of [...unauthorizedListeners]) listener(problem, answeredBy);
       }
       return { problem };
     }

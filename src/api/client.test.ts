@@ -146,6 +146,43 @@ describe("the CSRF retry (PLAN-feature-rule-editor-anonymous-read-ui.md ANR-C1)"
     expect(fake.exports).toHaveLength(2);
   });
 
+  it("concurrent 403 CSRF answers share ONE fresh token fetch (review RV-ANR-CR web R3)", async () => {
+    fake.sessionOpen = false;
+    fake.anonymousRead = true;
+    setAnonymousView(true);
+    expect((await editor.exportPackages(SDTMIG, false)).problem).toBeUndefined(); // caches csrf-1
+    fake.csrfToken = "csrf-after-idle";
+    let reads = 0;
+    server.use(
+      http.get("/api/session/csrf", () => {
+        reads += 1;
+        return HttpResponse.json({
+          headerName: "X-CSRF-TOKEN",
+          parameterName: "_csrf",
+          token: fake.csrfToken,
+        });
+      }),
+    );
+    const [a, b] = await Promise.all([
+      editor.exportPackages(SDTMIG, false),
+      editor.exportPackages(SDTMIG, false),
+    ]);
+    expect(a.problem).toBeUndefined();
+    expect(b.problem).toBeUndefined();
+    // the second refusal kept the token the first one fetched: one fetch, never one each
+    expect(reads).toBe(1);
+    const exports = fake.mutations.filter((m) => m.path === "/api/packages/export");
+    // (the two retries may reach the server in either order)
+    expect(exports.map((m) => m.csrf).sort()).toEqual([
+      "csrf-1",
+      "csrf-1",
+      "csrf-1",
+      "csrf-after-idle",
+      "csrf-after-idle",
+    ]);
+    expect(fake.exports).toHaveLength(3);
+  });
+
   it("never retries twice: the second 403 CSRF stands", async () => {
     fake.sessionOpen = false;
     fake.anonymousRead = true;
@@ -237,7 +274,31 @@ describe("the 401 listener (ANR-C2)", () => {
     expect((await editor.branches()).problem?.status).toBe(401);
     expect(heard).toHaveLength(4);
   });
+
+  it("tells the listener which request the 401 answered (review RV-ANR-CR web R1)", async () => {
+    const heard: string[] = [];
+    const stop = onUnauthorized((p, r) => heard.push(`${r.method} ${r.path} ${p.code}`));
+    fake.sessionOpen = false;
+    await editor.status();
+    fake.loginAnswer = "FORGE_REFUSED";
+    await editor.login("alice", "wrong");
+    // a 401 that did not pass the client's middleware names no request
+    await call(Promise.resolve({ error: { code: "UNAUTHENTICATED" }, response: unauthorized() }));
+    stop();
+    expect(heard).toEqual([
+      "GET /api/status UNAUTHENTICATED",
+      "POST /api/session/login FORGE_REFUSED",
+      "  UNAUTHENTICATED",
+    ]);
+  });
 });
+
+function unauthorized(): Response {
+  return new Response(JSON.stringify({ status: 401, code: "UNAUTHENTICATED" }), {
+    status: 401,
+    headers: { "content-type": "application/problem+json" },
+  });
+}
 
 describe("editor api helpers", () => {
   it("writeFile sends the stamp and the blob, and omits a null blob", async () => {

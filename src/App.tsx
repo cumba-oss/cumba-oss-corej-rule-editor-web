@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Center, Loader } from "@mantine/core";
-import { forgetSessionEviction, setAnonymousView } from "./api/client";
+import { forgetSessionEviction, setAnonymousView, type ApiResult } from "./api/client";
 import * as editor from "./api/editor";
 import type { ServiceInfoT, SessionInfoT, Viewer } from "./api/types";
 import { EditorShell } from "./components/EditorShell";
@@ -41,6 +41,17 @@ function withoutSession(info: ServiceInfoT | null): Viewer | null {
 }
 
 /**
+ * The viewer the gate's session read leads to. Only a `401` from `GET /api/session` means "no
+ * session"; any other problem (a 5xx, the network) leaves it unknown — the login page, as before
+ * anonymous read, never the anonymous view over a cookie that may still hold a live session
+ * (review RV-ANR-CR web R2).
+ */
+function gateViewer(s: ApiResult<SessionInfoT>, info: ServiceInfoT | null): Viewer | null {
+  if (!s.problem) return { kind: "session", session: s.data };
+  return s.problem.status === 401 ? withoutSession(info) : null;
+}
+
+/**
  * Session gate: `GET /api/info` names the bound repository and whether it serves anonymous read,
  * `GET /api/session` says whether a session exists. A session ⇒ the editor for it; no session and
  * `info.anonymousRead` ⇒ the editor's anonymous view, read-only, with a Log in in its header
@@ -49,8 +60,9 @@ function withoutSession(info: ServiceInfoT | null): Viewer | null {
  * The shell's key is held here: kept when the anonymous visitor logs in and when the same user
  * logs in again — the shell stays mounted, its tabs and unsaved edits stay (ANR-Q2 (a)) — and
  * changed when a different user replaces the session, and on logout. A logout re-reads
- * `/api/info` (read once at mount otherwise, and while the store seeds): with anonymous read on
- * it lands on a fresh anonymous view, else on the login page.
+ * `/api/info` (read once at mount otherwise, and while the store seeds) behind the loader: with
+ * anonymous read on it lands on a fresh anonymous view, else on the login page. Only a `401` from
+ * `/api/session` counts as "no session"; any other problem shows the login page.
  */
 export default function App() {
   const [info, setInfo] = useState<ServiceInfoT | null>(null);
@@ -78,7 +90,7 @@ export default function App() {
       if (cancelled) return;
       const fresh = i.problem ? null : i.data;
       if (fresh) setInfo(fresh);
-      show(s.problem ? withoutSession(fresh) : { kind: "session", session: s.data });
+      show(gateViewer(s, fresh));
       setReady(true);
     });
     return () => {
@@ -96,13 +108,19 @@ export default function App() {
     [show],
   );
 
-  /** Logged out (or the forge ended the access): a fresh shell for the view the info now offers. */
+  /**
+   * Logged out (or the forge ended the access): a fresh shell for the view the info now offers.
+   * The loader stands while the info is re-read — the ended session's shell must not stay on
+   * screen, usable, in between (review RV-ANR-CR web R6).
+   */
   const onLoggedOut = useCallback(() => {
+    setReady(false);
     void editor.info().then((i) => {
       const fresh = i.problem ? null : i.data;
       if (fresh) setInfo(fresh);
       setShellKey((k) => k + 1);
       show(withoutSession(fresh));
+      setReady(true);
     });
   }, [show]);
 
@@ -128,7 +146,7 @@ export default function App() {
   if (!ready) {
     return (
       <Center mih="100vh">
-        <Loader />
+        <Loader aria-label="Loading" />
       </Center>
     );
   }

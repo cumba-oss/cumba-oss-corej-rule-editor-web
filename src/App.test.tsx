@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { server } from "./test/server";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "./test/renderWithProviders";
 import { fake } from "./test/handlers";
@@ -91,6 +93,54 @@ describe("App", () => {
       expect(fake.sessionOpen).toBe(false);
       expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
       expect(screen.queryByRole("form", { name: "login" })).not.toBeInTheDocument();
+    });
+
+    it("a session read failing otherwise than 401 shows the login page, never the anonymous view (R2)", async () => {
+      fake.anonymousRead = true; // a live session's cookie, and the mode on
+      server.use(
+        http.get("/api/session", () =>
+          HttpResponse.json(
+            { status: 503, code: "HTTP_503", detail: "unavailable" },
+            { status: 503, headers: { "content-type": "application/problem+json" } },
+          ),
+        ),
+      );
+      renderWithProviders(<App />);
+      expect(await screen.findByRole("form", { name: "login" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("mode")).not.toBeInTheDocument();
+      expect(anonymousView()).toBe(false);
+    });
+
+    it("logout shows the loader while the info is re-read, not the ended session's shell (R6)", async () => {
+      const user = userEvent.setup();
+      fake.anonymousRead = true;
+      renderWithProviders(<App />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "branch" })).toHaveTextContent("feature/x"),
+      );
+      let answer: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      server.use(
+        http.get(
+          "/api/info",
+          async () => {
+            await held;
+            return HttpResponse.json({ service: "s", anonymousRead: true });
+          },
+          { once: true },
+        ),
+      );
+      await user.click(screen.getByRole("button", { name: "Log out" }));
+      expect(await screen.findByLabelText("Loading")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "branch" })).not.toBeInTheDocument();
+      answer();
+      await waitFor(() =>
+        expect(screen.getByLabelText("mode")).toHaveTextContent("anonymous · read-only · main"),
+      );
+      expect(screen.queryByLabelText("Loading")).not.toBeInTheDocument();
     });
 
     it("logout after anonymous read went off lands on the login page", async () => {

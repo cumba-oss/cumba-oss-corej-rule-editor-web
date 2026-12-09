@@ -12,7 +12,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import { search, type SearchFilters } from "../api/editor";
-import type { HitT } from "../api/types";
+import type { HitT, SearchT } from "../api/types";
 import { limitProblemText } from "./packageProblems";
 
 interface Props {
@@ -20,6 +20,11 @@ interface Props {
   onClose: () => void;
   /** Open a repository path in a tab (the dialog stays open, like an IDE's search results). */
   onOpen: (path: string) => void;
+  /**
+   * Checks an answer against the view before its hits are shown: null shows them, a text replaces
+   * them (a session viewer's answer for another branch, review RV-ANR-CR web R4).
+   */
+  checkAnswer?: (answer: SearchT) => Promise<string | null>;
 }
 
 /**
@@ -28,7 +33,7 @@ interface Props {
  * rules whose scope reaches AE), scoped to a domain / class, uses a function, status, standard +
  * version, has no scenarios — all through `GET /api/search`.
  */
-export function SearchDialog({ opened, onClose, onOpen }: Props) {
+export function SearchDialog({ opened, onClose, onOpen, checkAnswer }: Props) {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<SearchFilters>({});
   const [busy, setBusy] = useState(false);
@@ -47,11 +52,17 @@ export function SearchDialog({ opened, onClose, onOpen }: Props) {
     setBusy(true);
     setError(null);
     const result = await search(q, filters);
+    const refused = result.problem ? null : ((await checkAnswer?.(result.data)) ?? null);
     setBusy(false);
     if (result.problem) {
       setHits(null);
       // the server's search limit (anonymously 30 a minute) worded as such (ANR-C4)
       setError(limitProblemText(result.problem, "search") ?? result.problem.detail);
+      return;
+    }
+    if (refused !== null) {
+      setHits(null);
+      setError(refused);
       return;
     }
     setHits(result.data.hits ?? []);
